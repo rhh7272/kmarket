@@ -88,35 +88,63 @@ def load_config():
     return json.loads(CONFIG.read_text(encoding="utf-8"))
 
 
-def new_session(home):
-    s = requests.Session()
-    s.headers["User-Agent"] = UA
-    s.headers["Referer"] = home + "/"
-    s.get(home + "/", timeout=30)
-    return s
+class G2BError(Exception):
+    """나라장터에 접속하지 못했을 때 (화면에서 안내 문구로 보여 줌)."""
 
 
-def post_json(s, url, body, headers, tries=3):
+TIMEOUT = (10, 120)   # (접속 대기, 응답 대기) 초
+
+
+def new_session(home, tries=3):
+    """나라장터 첫 화면을 한 번 열어 쿠키를 받은 세션 (이 쿠키가 없으면 조회가 403 으로 거부됨)."""
     for i in range(tries):
         try:
-            r = s.post(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                       headers=headers, timeout=180)
+            s = requests.Session()
+            s.headers["User-Agent"] = UA
+            s.headers["Referer"] = home + "/"
+            s.get(home + "/", timeout=TIMEOUT).raise_for_status()
+            return s
+        except requests.RequestException as e:
+            log.warning("나라장터 접속 실패 (%s/%s): %s", i + 1, tries, e)
+            time.sleep(3 * (i + 1))
+    raise G2BError("나라장터(www.g2b.go.kr)에 접속하지 못했습니다.")
+
+
+def post_json(url, body, headers, tries=3):
+    for i in range(tries):
+        try:
+            r = _session().post(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                headers=headers, timeout=TIMEOUT)
+            if r.status_code == 403:   # 쿠키가 만료됨 → 세션을 새로 만들어 다시 시도
+                _reset_session()
             r.raise_for_status()
             return r.json()
+        except G2BError:
+            raise
         except Exception as e:  # 네트워크 일시 오류 재시도
             log.warning("요청 실패 (%s/%s) %s: %s", i + 1, tries, url, e)
-            time.sleep(5 * (i + 1))
-    raise RuntimeError(f"요청 반복 실패: {url}")
+            time.sleep(3 * (i + 1))
+    raise G2BError("나라장터 조회 요청이 계속 실패했습니다.")
 
 
-_local = threading.local()
+# 세션 하나를 모든 조회가 함께 씀 → 나라장터 첫 화면 접속은 앱이 켜진 뒤 한 번만
+# (조회할 때마다 여러 번 접속하면 나라장터가 접속을 막을 수 있음)
+_lock = threading.Lock()
+_shared = None
 
 
 def _session():
-    # 스레드마다 세션을 따로 사용
-    if not hasattr(_local, "s"):
-        _local.s = new_session(G2B)
-    return _local.s
+    global _shared
+    with _lock:
+        if _shared is None:
+            _shared = new_session(G2B)
+        return _shared
+
+
+def _reset_session():
+    global _shared
+    with _lock:
+        _shared = None
 
 
 def _norm(s):
@@ -196,7 +224,7 @@ def _fetch_bids(inst_type, name, frm, to):
         body = copy.deepcopy(BID_BODY)
         body.update(untyGrpGb=inst_type, dmstNm=name, fromBidDt=frm, toBidDt=to, currentPage=str(page),
                     startIndex=(page - 1) * PAGE + 1, endIndex=page * PAGE)
-        res = post_json(_session(), BID_URL, {"dlBidPbancLstM": body}, BID_HEADERS).get("result", [])
+        res = post_json(BID_URL,{"dlBidPbancLstM": body}, BID_HEADERS).get("result", [])
         rows += res
         if len(res) < PAGE or page >= 20:
             return rows
@@ -229,7 +257,7 @@ def spec_row(x):
         "진행일자": ymd(x.get("prcsYmd")),
         "진행상태": status,
         "참조여부": dash(x.get("rfrnYn")),
-        "업체등록수": x.get("bfSpecOpnnCnt") or 0,
+        "업체등록수": str(x.get("bfSpecOpnnCnt") or 0),   # 표에서 글자 열로 통일
         "예산금액": budget,
         "요약": summary,
         "상세링크": spec_link(no),
@@ -242,7 +270,7 @@ def _fetch_specs(inst_field, name, frm, to):
     while True:
         body = dict(SPEC_BODY)
         body.update({inst_field: name, "prgrsBgngYmd": frm, "prgrsEndYmd": to, "currentPage": page})
-        res = post_json(_session(), SPEC_URL, {"dlOderReqSrchM": body}, SPEC_HEADERS).get("dlOderReqL") or []
+        res = post_json(SPEC_URL,{"dlOderReqSrchM": body}, SPEC_HEADERS).get("dlOderReqL") or []
         rows += res
         if len(res) < PAGE or page >= 20:
             return rows
@@ -281,7 +309,8 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
             row.update(대상기관=agency, 검색어=hit)
             found[kind][row["key"]] = row
 
-    pool = ThreadPoolExecutor(max_workers=8)
+    _session()   # 첫 접속을 먼저 해 둠 (실패하면 여기서 G2BError)
+    pool = ThreadPoolExecutor(max_workers=4)   # 동시에 4건까지만 (나라장터 부담 줄이기)
     try:
         futures = {pool.submit(fn, arg, n, frm, to): kind for kind, fn, arg, n in tasks}
         if progress:

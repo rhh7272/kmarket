@@ -61,14 +61,14 @@ with st.container(border=True):
     c2.text_input("수요기관", key="agencies", help="쉼표(,)로 구분 · 수요기관 또는 공고기관 이름에 포함되면 조회")
     c3, c4, c5, c6 = st.columns([3, 1, 1, 1], vertical_alignment="bottom")
     c3.date_input("게시일자 / 진행일자", key="period", format="YYYY-MM-DD")
-    c4.button("1개월", on_click=set_period, args=(1,), use_container_width=True)
-    c5.button("3개월", on_click=set_period, args=(3,), use_container_width=True)
-    c6.button("6개월", on_click=set_period, args=(6,), use_container_width=True)
+    c4.button("1개월", on_click=set_period, args=(1,), width="stretch")
+    c5.button("3개월", on_click=set_period, args=(3,), width="stretch")
+    c6.button("6개월", on_click=set_period, args=(6,), width="stretch")
 
     b1, b2, b3, _ = st.columns([1, 1, 1, 5])
-    search_clicked = b1.button("조회", type="primary", use_container_width=True)
-    stop_clicked = b2.button("중지", use_container_width=True)
-    b3.button("초기화", on_click=reset_conditions, use_container_width=True)
+    search_clicked = b1.button("조회", type="primary", width="stretch")
+    stop_clicked = b2.button("중지", width="stretch")
+    b3.button("초기화", on_click=reset_conditions, width="stretch")
 
 # ---------------------------------------------------------------- 중지
 # 조회 중에 [중지]를 누르면 Streamlit 이 진행 중인 조회를 끊고 화면을 다시 그립니다.
@@ -99,13 +99,24 @@ if search_clicked:
                 st.session_state.partial = partial
                 line.write(f"{msg} · 입찰공고 {len(partial['bids'])}건, 사전규격 {len(partial['specs'])}건 발견")
 
-            res = gc.fetch_all(keywords, agencies, cfg.get("agency_aliases", {}), frm, to, progress)
-            last_run, now = gc.mark_and_save(res["bids"] + res["specs"], save=True)
-            status.update(label=f"조회 완료 · 입찰공고 {len(res['bids'])}건, 사전규격 {len(res['specs'])}건",
-                          state="complete", expanded=False)
+            try:
+                res = gc.fetch_all(keywords, agencies, cfg.get("agency_aliases", {}), frm, to, progress)
+            except Exception as e:   # 나라장터 접속 실패 등 → 앱이 멈추지 않고 안내만
+                logging.exception("조회 실패")
+                res = None
+                status.update(label="조회 실패", state="error", expanded=False)
+                st.error(f"**나라장터 조회에 실패했습니다.** ({type(e).__name__})\n\n"
+                         "- 나라장터가 응답하지 않거나, 접속이 잠시 막혔을 수 있습니다. 몇 분 뒤 다시 [조회]해 주세요.\n"
+                         "- Streamlit Cloud 등 해외 서버에서 실행 중이면 나라장터가 접속을 막을 수 있습니다. "
+                         "계속 실패하면 국내 PC에서 `streamlit run app.py`로 실행해 주세요.")
+            if res is not None:
+                last_run, now = gc.mark_and_save(res["bids"] + res["specs"], save=True)
+                status.update(label=f"조회 완료 · 입찰공고 {len(res['bids'])}건, 사전규격 {len(res['specs'])}건",
+                              state="complete", expanded=False)
         st.session_state.searching = False
-        st.session_state.result = {**res, "cancelled": False, "now": now, "lastRun": last_run}
-        st.session_state.ing_filter = None   # 새로 조회하면 전체 보기로
+        if res is not None:
+            st.session_state.result = {**res, "cancelled": False, "now": now, "lastRun": last_run}
+            st.session_state.ing_filter = None   # 새로 조회하면 전체 보기로
 
 # ---------------------------------------------------------------- 결과
 res = st.session_state.result
@@ -161,10 +172,10 @@ for k, color in (("f_all", "#455a64"), ("f_bid", ING["입찰"]["cell"]), ("f_spe
                f".st-key-{k} button p {{color:white !important}}")
 st.markdown(f"<style>{''.join(css)}</style>", unsafe_allow_html=True)
 f1, f2, f3, _ = st.columns([1, 1.3, 1.5, 4])
-f1.button(f"전체 {len(rows)}", key="f_all", on_click=set_filter, args=(None,), use_container_width=True)
-f2.button(f"입찰 진행중 {n_bid_ing}", key="f_bid", on_click=set_filter, args=("입찰",), use_container_width=True)
+f1.button(f"전체 {len(rows)}", key="f_all", on_click=set_filter, args=(None,), width="stretch")
+f2.button(f"입찰 진행중 {n_bid_ing}", key="f_bid", on_click=set_filter, args=("입찰",), width="stretch")
 f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_filter, args=("사전규격",),
-          use_container_width=True)
+          width="stretch")
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중) · 목록 맨 위에 모아 표시합니다. "
            "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
            "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행 앞 칸을 선택하면 아래에 요약이 나옵니다.")
@@ -193,7 +204,7 @@ def style(row):
     return [""] * len(row)
 
 
-event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, use_container_width=True,
+event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
                      height=min(600, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
                      on_select="rerun", selection_mode="single-row", key=f"grid_{flt}",
                      column_config={"No": st.column_config.NumberColumn(width="small"),
@@ -208,7 +219,7 @@ if sel:
         top, btn = st.columns([4, 1], vertical_alignment="center")
         top.markdown(f"**{r['구분']} 요약 · {r['번호']}**")
         if r.get("상세링크"):
-            btn.link_button("나라장터 상세보기 ↗", r["상세링크"], type="primary", use_container_width=True)
+            btn.link_button("나라장터 상세보기 ↗", r["상세링크"], type="primary", width="stretch")
         st.text(r["요약"])
 
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
