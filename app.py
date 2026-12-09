@@ -105,6 +105,7 @@ if search_clicked:
                           state="complete", expanded=False)
         st.session_state.searching = False
         st.session_state.result = {**res, "cancelled": False, "now": now, "lastRun": last_run}
+        st.session_state.ing_filter = None   # 새로 조회하면 전체 보기로
 
 # ---------------------------------------------------------------- 결과
 res = st.session_state.result
@@ -120,9 +121,6 @@ else:
     st.caption((f"이전 조회: {res['lastRun']} · " if res["lastRun"] else "첫 조회 · ") + f"이번 조회: {res['now']}")
 
 
-new_only = st.checkbox("신규만 보기")
-
-
 def unify(r, kind):
     """입찰공고·사전규격 행을 하나의 목록 열로 맞춤."""
     if kind == "입찰":
@@ -134,25 +132,44 @@ def unify(r, kind):
 
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]
-# 진행중을 맨 위로 (입찰 → 사전규격), 그 아래는 날짜 최신순
+# 정렬: 입찰 진행중 → 사전규격 게시중 → 나머지. 각 묶음 안에서는 게시일자(사전규격은 진행일자) 최신순
 rows.sort(key=lambda r: r["날짜"], reverse=True)
 rows.sort(key=lambda r: (not r["진행중"], r["구분"] != "입찰" if r["진행중"] else 0))
 
 n_bid_ing = sum(r["진행중"] for r in rows if r["구분"] == "입찰")
 n_spec_ing = sum(r["진행중"] for r in rows if r["구분"] == "사전규격")
 n_new = sum(r["신규"] for r in rows)
-st.markdown(
-    f"총 **{len(rows)}**건 (입찰 {len(res['bids'])}건 · 사전규격 {len(res['specs'])}건 / "
-    f"신규 **{n_new}**건) &nbsp; "
-    f"<span style='background:{ING['입찰']['cell']};color:white;padding:2px 8px;border-radius:4px'>"
-    f"입찰 진행중 {n_bid_ing}</span> "
-    f"<span style='background:{ING['사전규격']['cell']};color:white;padding:2px 8px;border-radius:4px'>"
-    f"사전규격 게시중 {n_spec_ing}</span>",
-    unsafe_allow_html=True)
+st.markdown(f"총 **{len(rows)}**건 (입찰 {len(res['bids'])}건 · 사전규격 {len(res['specs'])}건 / 신규 **{n_new}**건)")
+
+# ---- 필터 버튼: [전체] [입찰 진행중] [사전규격 게시중] · 누르면 그 항목만 보여 줌 (다시 누르면 전체)
+flt = st.session_state.get("ing_filter")   # None=전체, "입찰", "사전규격"
+
+
+def set_filter(v):
+    st.session_state.ing_filter = None if st.session_state.get("ing_filter") == v else v
+
+
+css = []
+for k, color in (("f_all", "#455a64"), ("f_bid", ING["입찰"]["cell"]), ("f_spec", ING["사전규격"]["cell"])):
+    active = {"f_all": None, "f_bid": "입찰", "f_spec": "사전규격"}[k] == flt
+    # 누른 직후(:focus/:active)에도 색이 바뀌지 않도록 !important
+    css.append(f".st-key-{k} button, .st-key-{k} button:focus, .st-key-{k} button:active, "
+               f".st-key-{k} button:focus:not(:active) {{background:{color} !important; color:white !important; "
+               f"border:3px solid {'#ffb300' if active else color} !important; "
+               f"opacity:{1 if active else 0.55}; font-weight:bold}}"
+               f".st-key-{k} button:hover {{opacity:1; border-color:#ffb300 !important}}"
+               f".st-key-{k} button p {{color:white !important}}")
+st.markdown(f"<style>{''.join(css)}</style>", unsafe_allow_html=True)
+f1, f2, f3, _ = st.columns([1, 1.3, 1.5, 4])
+f1.button(f"전체 {len(rows)}", key="f_all", on_click=set_filter, args=(None,), use_container_width=True)
+f2.button(f"입찰 진행중 {n_bid_ing}", key="f_bid", on_click=set_filter, args=("입찰",), use_container_width=True)
+f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_filter, args=("사전규격",),
+          use_container_width=True)
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중) · 목록 맨 위에 모아 표시합니다. "
+           "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
            "[상세보기]를 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행을 선택하면 아래에 요약이 나옵니다.")
 
-shown = [r for r in rows if r["신규"] or not new_only]
+shown = rows if flt is None else [r for r in rows if r["진행중"] and r["구분"] == flt]
 if not shown:
     st.info("해당 항목이 없습니다.")
     st.stop()
@@ -172,8 +189,9 @@ def style(row):
     return [""] * len(row)
 
 
-event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, use_container_width=True, height=600,
-                     on_select="rerun", selection_mode="single-row", key="grid",
+event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, use_container_width=True,
+                     height=min(600, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
+                     on_select="rerun", selection_mode="single-row", key=f"grid_{flt}",
                      column_config={"No": st.column_config.NumberColumn(width="small"),
                                     "상세": st.column_config.LinkColumn("상세", display_text="상세보기",
                                                                       help="나라장터 상세 화면을 새 탭으로 엽니다"),
