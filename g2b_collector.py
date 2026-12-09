@@ -1,4 +1,4 @@
-"""나라장터 입찰공고 수집 모듈 (app.py 에서 사용)."""
+"""나라장터 입찰공고 / 사전규격공개 수집 모듈 (app.py 에서 사용)."""
 import copy
 import datetime as dt
 import html
@@ -19,6 +19,8 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 G2B = "https://www.g2b.go.kr"
 PAGE = 500  # 한 번에 받는 건수
 
+# 입찰 > 입찰공고 > 입찰공고목록
+BID_URL = G2B + "/pn/pnp/pnpe/BidPbac/selectBidPbacScrollTypeList.do"
 BID_BODY = {
     "untyBidPbancNo": "", "bidPbancNo": "", "bidPbancOrd": "", "prcmBsneUntyNoOrd": "",
     "prcmBsneSeCd": "0000 조070001 조070002 조070003 조070004 조070005 민079999",
@@ -40,6 +42,24 @@ BID_HEADERS = {
                              "bsneClsfCd": "%EC%97%85130026", "scrnNo": "00941"}),
 }
 
+# 발주 > 발주목록 > 사전규격공개
+SPEC_URL = G2B + "/pr/prc/prca/OderReq/selectOderReqList.do"
+SPEC_BODY = {
+    "srchTy": "0002", "srchTyNm": "", "bizNm": "", "tkcgSe": "", "picNm": "", "stepCd": "", "prssCd": "",
+    "oderInstUntyGrpNo": "", "oderInstUntyGrpNm": "", "pbancInstUntyGrpNo": "", "pbancInstUntyGrpNm": "",
+    "instSearchRangeYn": "", "pbancSearchRangeYn": "", "prgrsBgngYmd": "", "prgrsEndYmd": "",
+    "currentPage": 1, "recordCountPerPage": str(PAGE), "preSrchTy": "", "oderPlanPgstCd": "", "myPrnmYn": "",
+    "dtlsPrnmNo": "", "dtlsPrnm": "", "itemClsfNo": "", "itemCfnm": "", "itemIdnfNm": "", "hskCd": "", "hskNm": "",
+    "prcmBsneSeCd": "", "ctknSeCd": "", "swBizTrgtYn": "", "specRlsYn": "", "bfSpecRegNo": "",
+    "oderStYm": "", "oderEdYm": "", "lgdngCd": "", "extlPbfnCtrtDmndNo": "", "extlPbfnAsetDmndNoVal": "",
+}
+SPEC_HEADERS = {
+    "Content-Type": "application/json;charset=UTF-8",
+    "Accept": "application/json",
+    "Menu-Info": json.dumps({"menuNo": "13713", "menuCangVal": "PRCA001_04",
+                             "bsneClsfCd": "%EC%97%85130025", "scrnNo": "00963"}),
+}
+
 log = logging.getLogger("g2b")
 
 
@@ -57,6 +77,11 @@ def dash(s):
 
 def won(v):
     return f"{int(v):,}원" if isinstance(v, (int, float)) else ""
+
+
+def ymd(s):
+    s = clean(s)
+    return f"{s[:4]}/{s[4:6]}/{s[6:8]}" if len(s) == 8 and s.isdigit() else s
 
 
 def load_config():
@@ -84,16 +109,30 @@ def post_json(s, url, body, headers, tries=3):
     raise RuntimeError(f"요청 반복 실패: {url}")
 
 
-# ---------------------------------------------------------------- 나라장터
-def match_agency(x, agencies, aliases):
-    text = clean(x.get("dmstNm")) + " " + clean(x.get("oderInstUntyGrpNm"))
+_local = threading.local()
+
+
+def _session():
+    # 스레드마다 세션을 따로 사용
+    if not hasattr(_local, "s"):
+        _local.s = new_session(G2B)
+    return _local.s
+
+
+def _norm(s):
+    return clean(s).replace(" ", "").lower()
+
+
+def _match_agency(names, agencies, aliases):
+    text = " ".join(clean(n) for n in names)
     for a in agencies:
         if any(n in text for n in [a] + aliases.get(a, [])):
             return a
     return None
 
 
-def to_row(x):
+# ---------------------------------------------------------------- 입찰공고
+def bid_row(x):
     """나라장터 입찰공고목록 화면과 같은 열 구성으로 변환."""
     posted = clean(x.get("pbancPstgDt"))  # "2026/12/09 10:49 (2026/12/17 10:00)"
     if " (" in posted:
@@ -111,7 +150,12 @@ def to_row(x):
                  ("예가방법", clean(x.get("pnprDcsnMthoNm"))), ("추첨번호공개여부", clean(x.get("drawNoRlsYn"))),
                  ("배정예산", won(x.get("alotBgtAmt"))), ("추정가격", won(x.get("prspPrce")))]
         summary = "\n".join(f"{k} : {v}" for k, v in parts)
+    status = dash(x.get("bsnePrssPrgrsSeNm"))
     return {
+        "key": "G2B:" + (x.get("bidPbancUntyNoOrd") or x.get("untyBidPbancNo", "")),
+        "제목": clean(x.get("bidPbancNm")),
+        "날짜": post_dt,
+        "진행중": status == "진행중",
         "업무구분": dash(x.get("prcmBsneSeCdNm")),
         "업무여부": dash(x.get("pbancSeYnNm")),
         "낙찰세부구분": clean(x.get("scsbdMthdDtlsCrtrNm")),
@@ -120,88 +164,136 @@ def to_row(x):
         "공고명": clean(x.get("bidPbancNm")),
         "공고기관": clean(x.get("oderInstUntyGrpNm")),
         "수요기관": clean(x.get("dmstNm")),
-        "게시일시": post_dt,
-        "입찰마감일시": ddln,
+        "게시일시(입찰마감일시)": f"{post_dt} ({ddln or '-'})",
         "단계": dash(x.get("stepBsneUntNm")),
         "세부절차": dash(x.get("prssBsneUntNm")),
-        "세부절차상태": dash(x.get("bsnePrssPrgrsSeNm")),
+        "세부절차상태": status,
         "모의점검": "모의점검" if has_stage else "-",
         "입찰진행": "입찰진행" if has_stage else "-",
+        "예산금액": f"{int(x['alotBgtAmt']):,}" if isinstance(x.get("alotBgtAmt"), (int, float)) else "",
         "요약": summary,
         "외부링크": x.get("linkInstPbancLnkUrl") or "",
+        "상세링크": x.get("linkInstPbancLnkUrl") or bid_link(x.get("bidPbancUntyNoOrd")),
     }
 
 
-_local = threading.local()
+def bid_link(no_ord):
+    """나라장터 입찰공고상세 화면 주소. no_ord 예: 'R26BK01844337-000'."""
+    no, _, ord_ = clean(no_ord).partition("-")
+    return f"{G2B}/link/PNPE027_01/single/?bidPbancNo={no}&bidPbancOrd={ord_ or '000'}" if no else ""
 
 
-def _session():
-    # 스레드마다 세션을 따로 사용
-    if not hasattr(_local, "s"):
-        _local.s = new_session(G2B)
-    return _local.s
+def spec_link(reg_no):
+    """나라장터 사전규격상세조회 화면 주소."""
+    return f"{G2B}/link/PRVA004_02/single/?bfSpecRegNo={reg_no}" if reg_no else ""
 
 
-def _fetch_by_agency(inst_type, name, frm, to):
-    """기관 조건(inst_type: DMST=수요기관, PBANCINST=공고기관)으로 기간 내 공고를 모두 받음.
-
-    기관명은 나라장터에 등록된 이름의 일부로 검색됩니다 (예: '사회보장정보원').
-    """
+def _fetch_bids(inst_type, name, frm, to):
+    """입찰공고: 기관 조건(DMST=수요기관, PBANCINST=공고기관)으로 기간 내 공고를 모두 받음.
+    기관명은 나라장터에 등록된 이름의 일부로 검색됩니다 (예: '사회보장정보원')."""
     rows, page = [], 1
     while True:
         body = copy.deepcopy(BID_BODY)
         body.update(untyGrpGb=inst_type, dmstNm=name, fromBidDt=frm, toBidDt=to, currentPage=str(page),
                     startIndex=(page - 1) * PAGE + 1, endIndex=page * PAGE)
-        res = post_json(_session(), G2B + "/pn/pnp/pnpe/BidPbac/selectBidPbacScrollTypeList.do",
-                        {"dlBidPbancLstM": body}, BID_HEADERS).get("result", [])
+        res = post_json(_session(), BID_URL, {"dlBidPbancLstM": body}, BID_HEADERS).get("result", [])
         rows += res
         if len(res) < PAGE or page >= 20:
             return rows
         page += 1
 
 
-def _norm(s):
-    return clean(s).replace(" ", "").lower()
+# ---------------------------------------------------------------- 사전규격공개
+def spec_row(x):
+    """나라장터 발주목록(사전규격공개) 화면과 같은 열 구성으로 변환."""
+    status = dash(x.get("oderPlanPgstNm"))
+    no = clean(x.get("oderPlanNo") or x.get("unikey"))
+    budget = clean(x.get("bgtSumAmtTxt")) or (f"{x['bgtSumAmt']:,}" if x.get("bgtSumAmt") else "")
+    summary = "\n".join(f"{k} : {v}" for k, v in [
+        ("사업명", clean(x.get("bizNm"))), ("사전규격등록번호", f"{no} (나라장터 발주목록에서 검색)"),
+        ("수요기관", clean(x.get("oderInstUntyGrpNm"))), ("공고기관", clean(x.get("tkcgDeptNm"))),
+        ("담당자", clean(x.get("picNm"))), ("진행일자", ymd(x.get("prcsYmd"))), ("진행상태", status),
+        ("업체등록수", x.get("bfSpecOpnnCnt") or 0), ("예산금액", f"{budget}원" if budget else "")])
+    return {
+        "key": "SPEC:" + no,
+        "제목": clean(x.get("bizNm")),
+        "날짜": ymd(x.get("prcsYmd")),
+        "진행중": status == "게시중",   # 사전규격은 '게시중'(의견 접수 중)이 진행중
+        "사전규격등록번호": no,
+        "업무구분": dash(x.get("prcmBsneSeNm")),
+        "업무여부": dash(x.get("pbancSeYnNm")),
+        "사업명": clean(x.get("bizNm")),
+        "수요기관": clean(x.get("oderInstUntyGrpNm")),
+        "공고기관": clean(x.get("tkcgDeptNm")),
+        "담당자": clean(x.get("picNm")),
+        "진행일자": ymd(x.get("prcsYmd")),
+        "진행상태": status,
+        "참조여부": dash(x.get("rfrnYn")),
+        "업체등록수": x.get("bfSpecOpnnCnt") or 0,
+        "예산금액": budget,
+        "요약": summary,
+        "상세링크": spec_link(no),
+    }
 
 
-def fetch_g2b_bids(keywords, agencies, aliases, frm, to, progress=None):
-    """대상기관(수요기관·공고기관)의 기간 내 공고를 받아서, 공고명에 검색어가 들어간 공고만 남김.
+def _fetch_specs(inst_field, name, frm, to):
+    """사전규격공개: 기관 조건(oderInstUntyGrpNm=수요기관, pbancInstUntyGrpNm=공고기관)으로 기간 내 목록을 모두 받음."""
+    rows, page = [], 1
+    while True:
+        body = dict(SPEC_BODY)
+        body.update({inst_field: name, "prgrsBgngYmd": frm, "prgrsEndYmd": to, "currentPage": page})
+        res = post_json(_session(), SPEC_URL, {"dlOderReqSrchM": body}, SPEC_HEADERS).get("dlOderReqL") or []
+        rows += res
+        if len(res) < PAGE or page >= 20:
+            return rows
+        page += 1
 
-    기관마다 몇 번만 조회하므로 빠릅니다. 기관별 조회는 동시에 진행합니다.
+
+# ---------------------------------------------------------------- 조회
+def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
+    """대상기관(수요기관·공고기관)의 입찰공고와 사전규격공개를 받아서, 제목에 검색어가 들어간 것만 남김.
+
+    기관마다 몇 번만 조회하므로 빠르며, 조회는 동시에 진행합니다.
+    반환: {"bids": [...], "specs": [...]}  (각각 게시일·진행일자 최신순)
     progress(msg, partial) 은 조회 하나가 끝날 때마다 호출되며 partial 은 그때까지 찾은 결과입니다.
     (화면에서 [중지]를 누르면 이 호출 시점에 조회가 끊깁니다)
     """
-    tasks = [(t, n) for a in agencies for n in dict.fromkeys([a] + aliases.get(a, []))
-             for t in ("DMST", "PBANCINST")]
+    names = [n for a in agencies for n in dict.fromkeys([a] + aliases.get(a, []))]
+    tasks = ([("bids", _fetch_bids, t, n) for n in names for t in ("DMST", "PBANCINST")]
+             + [("specs", _fetch_specs, f, n) for n in names for f in ("oderInstUntyGrpNm", "pbancInstUntyGrpNm")])
     kw_norm = {k: _norm(k) for k in keywords}
-    found = {}
+    found = {"bids": {}, "specs": {}}
 
     def result():
-        return sorted(found.values(), key=lambda r: r["게시일시"], reverse=True)
+        return {kind: sorted(rows.values(), key=lambda r: r["날짜"], reverse=True) for kind, rows in found.items()}
 
-    pool = ThreadPoolExecutor(max_workers=6)
+    def add(kind, x):
+        if kind == "bids":
+            row, org = bid_row(x), [x.get("dmstNm"), x.get("oderInstUntyGrpNm")]
+        else:
+            row, org = spec_row(x), [x.get("oderInstUntyGrpNm"), x.get("tkcgDeptNm")]
+        title = _norm(row["제목"])
+        hit = [k for k, nk in kw_norm.items() if nk and nk in title]
+        agency = _match_agency(org, agencies, aliases)
+        if hit and agency and row["key"] not in found[kind]:
+            row.update(대상기관=agency, 검색어=hit)
+            found[kind][row["key"]] = row
+
+    pool = ThreadPoolExecutor(max_workers=8)
     try:
-        futures = {pool.submit(_fetch_by_agency, t, n, frm, to): (t, n) for t, n in tasks}
+        futures = {pool.submit(fn, arg, n, frm, to): kind for kind, fn, arg, n in tasks}
         if progress:
             progress(f"나라장터 조회 중 (0/{len(tasks)})", result())
         for done, fut in enumerate(as_completed(futures), 1):
             for x in fut.result():
-                title = _norm(x.get("bidPbancNm"))
-                hit = [k for k, nk in kw_norm.items() if nk and nk in title]
-                agency = match_agency(x, agencies, aliases)
-                if not hit or not agency:
-                    continue
-                key = "G2B:" + (x.get("bidPbancUntyNoOrd") or x.get("untyBidPbancNo", ""))
-                if key not in found:
-                    row = to_row(x)
-                    row.update(key=key, 대상기관=agency, 검색어=hit)
-                    found[key] = row
+                add(futures[fut], x)
             if progress:
                 progress(f"나라장터 조회 중 ({done}/{len(tasks)})", result())
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    log.info("나라장터 대상 공고 %d건 (조회 %d회)", len(found), len(tasks))
-    return result()
+    res = result()
+    log.info("입찰공고 %d건, 사전규격 %d건 (조회 %d회)", len(res["bids"]), len(res["specs"]), len(tasks))
+    return res
 
 
 # ---------------------------------------------------------------- 조회 이력
@@ -211,19 +303,18 @@ def load_state():
     return {}
 
 
-def mark_and_save(bids, save=True):
+def mark_and_save(rows, save=True):
     """이전 조회 이력과 비교해 각 행에 '신규' 여부를 붙이고, 이력을 갱신."""
     state = load_state()
     seen = state.get("items", {})
     last_run = state.get("last_run")
     stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    for r in bids:
+    for r in rows:
         r["신규"] = r["key"] not in seen
-        r["최초조회"] = seen.get(r["key"], {}).get("first_seen", stamp)
     if save:
-        for r in bids:
+        for r in rows:
             if r["신규"]:
-                seen[r["key"]] = {"first_seen": stamp, "title": r["공고명"]}
+                seen[r["key"]] = {"first_seen": stamp, "title": r["제목"]}
         STATE.write_text(json.dumps({"last_run": stamp, "items": seen}, ensure_ascii=False, indent=1),
                          encoding="utf-8")
     return last_run, stamp
