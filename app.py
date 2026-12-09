@@ -11,9 +11,8 @@ import streamlit as st
 import g2b_collector as gc
 
 # 하나의 목록: 입찰공고목록 열을 기준으로, 사전규격공개 열을 같은 뜻의 칸에 맞춰 넣음
-COLUMNS = ["No", "구분", "상세", "업무구분", "업무여부", "낙찰세부구분", "공고구분", "번호", "공고명(사업명)", "공고기관",
-           "수요기관", "게시일시(마감일시)", "단계", "세부절차", "진행상태", "담당자", "업체등록수", "예산금액",
-           "모의점검", "입찰진행", "요약"]
+COLUMNS = ["No", "구분", "상세", "업무구분", "공고구분", "번호", "공고명(사업명)", "공고기관",
+           "수요기관", "게시일시(마감일시)", "단계", "세부절차", "진행상태", "담당자", "업체등록수", "예산금액"]
 # 진행중 색: 입찰은 초록, 사전규격은 파랑
 ING = {"입찰": {"row": "#e3f4e8", "cell": "#2e7d32"},
        "사전규격": {"row": "#e3edfb", "cell": "#1565c0"}}
@@ -130,9 +129,8 @@ def unify(r, kind):
         return {**r, "구분": "입찰", "공고구분": r["구분"], "번호": r["입찰공고번호"],
                 "게시일시(마감일시)": r["게시일시(입찰마감일시)"], "진행상태": r["세부절차상태"],
                 "담당자": "", "업체등록수": ""}
-    return {**r, "구분": "사전규격", "낙찰세부구분": "", "공고구분": "-", "번호": r["사전규격등록번호"],
-            "게시일시(마감일시)": r["진행일자"], "단계": "사전규격", "세부절차": "-",
-            "모의점검": "-", "입찰진행": "-", "외부링크": ""}
+    return {**r, "구분": "사전규격", "공고구분": "-", "번호": r["사전규격등록번호"],
+            "게시일시(마감일시)": r["진행일자"], "단계": "사전규격", "세부절차": "-"}
 
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]
@@ -152,8 +150,7 @@ st.markdown(
     f"사전규격 게시중 {n_spec_ing}</span>",
     unsafe_allow_html=True)
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중) · 목록 맨 위에 모아 표시합니다. "
-           "[상세보기]를 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행을 선택하면 아래에 요약이 나옵니다. "
-           "(모의점검·입찰진행은 나라장터 로그인이 필요한 기능이라 표시만 합니다)")
+           "[상세보기]를 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행을 선택하면 아래에 요약이 나옵니다.")
 
 shown = [r for r in rows if r["신규"] or not new_only]
 if not shown:
@@ -161,7 +158,7 @@ if not shown:
     st.stop()
 
 df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i,
-                    "공고명(사업명)": ("[신규] " if r["신규"] else "") + r["제목"], "요약": "요약 ▸",
+                    "공고명(사업명)": ("[신규] " if r["신규"] else "") + r["제목"],
                     "상세": r.get("상세링크", "")}
                    for i, r in enumerate(shown, 1)], columns=COLUMNS)
 
@@ -191,7 +188,7 @@ if sel:
             btn.link_button("나라장터 상세보기 ↗", r["상세링크"], type="primary", use_container_width=True)
         st.text(r["요약"])
 
-out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c not in ("No", "상세", "요약", "모의점검", "입찰진행")}
+out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c not in ("No", "상세")}
                     | {"신규": "Y" if r["신규"] else "", "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
                    file_name=f"나라장터_입찰_사전규격_{dt.date.today():%Y%m%d}.csv", mime="text/csv")
