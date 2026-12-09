@@ -272,6 +272,8 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
             row, org = bid_row(x), [x.get("dmstNm"), x.get("oderInstUntyGrpNm")]
         else:
             row, org = spec_row(x), [x.get("oderInstUntyGrpNm"), x.get("tkcgDeptNm")]
+            if row["진행상태"] == "마감":   # 사전규격은 마감된 것은 제외
+                return
         title = _norm(row["제목"])
         hit = [k for k, nk in kw_norm.items() if nk and nk in title]
         agency = _match_agency(org, agencies, aliases)
