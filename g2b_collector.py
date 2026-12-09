@@ -1,10 +1,12 @@
-"""나라장터 입찰공고 / 조달데이터허브 공지사항 수집 모듈 (app.py 에서 사용)."""
+"""나라장터 입찰공고 수집 모듈 (app.py 에서 사용)."""
 import copy
 import datetime as dt
 import html
 import json
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import requests
@@ -15,8 +17,7 @@ STATE = BASE / "seen_items.json"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 G2B = "https://www.g2b.go.kr"
-HUB = "https://data.g2b.go.kr"
-PAGE = 500  # 한 번에 받는 건수 (작을수록 중단 버튼 반응이 빠름)
+PAGE = 500  # 한 번에 받는 건수
 
 BID_BODY = {
     "untyBidPbancNo": "", "bidPbancNo": "", "bidPbancOrd": "", "prcmBsneUntyNoOrd": "",
@@ -131,70 +132,76 @@ def to_row(x):
     }
 
 
-def fetch_g2b_bids(keywords, agencies, aliases, frm, to, progress=None):
-    """검색어별로 기간 내 공고를 모두 받아 대상기관 공고만 남김.
+_local = threading.local()
 
-    progress(msg, partial) 은 페이지마다 호출되며, partial 은 그때까지 찾은 결과입니다.
+
+def _session():
+    # 스레드마다 세션을 따로 사용
+    if not hasattr(_local, "s"):
+        _local.s = new_session(G2B)
+    return _local.s
+
+
+def _fetch_by_agency(inst_type, name, frm, to):
+    """기관 조건(inst_type: DMST=수요기관, PBANCINST=공고기관)으로 기간 내 공고를 모두 받음.
+
+    기관명은 나라장터에 등록된 이름의 일부로 검색됩니다 (예: '사회보장정보원').
+    """
+    rows, page = [], 1
+    while True:
+        body = copy.deepcopy(BID_BODY)
+        body.update(untyGrpGb=inst_type, dmstNm=name, fromBidDt=frm, toBidDt=to, currentPage=str(page),
+                    startIndex=(page - 1) * PAGE + 1, endIndex=page * PAGE)
+        res = post_json(_session(), G2B + "/pn/pnp/pnpe/BidPbac/selectBidPbacScrollTypeList.do",
+                        {"dlBidPbancLstM": body}, BID_HEADERS).get("result", [])
+        rows += res
+        if len(res) < PAGE or page >= 20:
+            return rows
+        page += 1
+
+
+def _norm(s):
+    return clean(s).replace(" ", "").lower()
+
+
+def fetch_g2b_bids(keywords, agencies, aliases, frm, to, progress=None):
+    """대상기관(수요기관·공고기관)의 기간 내 공고를 받아서, 공고명에 검색어가 들어간 공고만 남김.
+
+    기관마다 몇 번만 조회하므로 빠릅니다. 기관별 조회는 동시에 진행합니다.
+    progress(msg, partial) 은 조회 하나가 끝날 때마다 호출되며 partial 은 그때까지 찾은 결과입니다.
     (화면에서 [중지]를 누르면 이 호출 시점에 조회가 끊깁니다)
     """
-    s = new_session(G2B)
+    tasks = [(t, n) for a in agencies for n in dict.fromkeys([a] + aliases.get(a, []))
+             for t in ("DMST", "PBANCINST")]
+    kw_norm = {k: _norm(k) for k in keywords}
     found = {}
 
     def result():
         return sorted(found.values(), key=lambda r: r["게시일시"], reverse=True)
 
-    for n, kw in enumerate(keywords, 1):
-        page, total = 1, 0
-        while True:
-            if progress:
-                progress(f"나라장터 '{kw}' 조회 중 ({n}/{len(keywords)}, {total:,}건 확인)", result())
-            body = copy.deepcopy(BID_BODY)
-            body.update(bidPbancNm=kw, fromBidDt=frm, toBidDt=to, currentPage=str(page),
-                        startIndex=(page - 1) * PAGE + 1, endIndex=page * PAGE)
-            res = post_json(s, G2B + "/pn/pnp/pnpe/BidPbac/selectBidPbacScrollTypeList.do",
-                            {"dlBidPbancLstM": body}, BID_HEADERS).get("result", [])
-            total += len(res)
-            for x in res:
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        futures = {pool.submit(_fetch_by_agency, t, n, frm, to): (t, n) for t, n in tasks}
+        if progress:
+            progress(f"나라장터 조회 중 (0/{len(tasks)})", result())
+        for done, fut in enumerate(as_completed(futures), 1):
+            for x in fut.result():
+                title = _norm(x.get("bidPbancNm"))
+                hit = [k for k, nk in kw_norm.items() if nk and nk in title]
                 agency = match_agency(x, agencies, aliases)
-                if not agency:
+                if not hit or not agency:
                     continue
                 key = "G2B:" + (x.get("bidPbancUntyNoOrd") or x.get("untyBidPbancNo", ""))
-                row = found.get(key)
-                if row is None:
+                if key not in found:
                     row = to_row(x)
-                    row.update(key=key, 대상기관=agency, 검색어=[])
+                    row.update(key=key, 대상기관=agency, 검색어=hit)
                     found[key] = row
-                if kw not in row["검색어"]:
-                    row["검색어"].append(kw)
-            if len(res) < PAGE or page >= 50:
-                break
-            page += 1
-            time.sleep(0.5)
-        log.info("나라장터 '%s' 전체 %d건 조회", kw, total)
+            if progress:
+                progress(f"나라장터 조회 중 ({done}/{len(tasks)})", result())
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    log.info("나라장터 대상 공고 %d건 (조회 %d회)", len(found), len(tasks))
     return result()
-
-
-# ---------------------------------------------------------------- 조달데이터허브
-def fetch_hub_notices(frm):
-    s = new_session(HUB)
-    body = {"dlPstM": {"currentPage": 1, "recordCountPerPage": "100", "bbsNo": "R23AB00000161",
-                       "pstNo": "", "pstNm": "", "inptEdDt": "", "inptStDt": "", "clsfPritmSqno": "",
-                       "euseBbsYn": "N", "odn1ColCn": "", "odn2ColCn": "", "odn3ColCn": "",
-                       "prdWhol": "Y", "inptDt": ""}}
-    h = {"Content-Type": "application/json;charset=UTF-8", "Accept": "application/json",
-         "submissionid": "mf_wfm_container_sbmSrchPst", "Target-Id": "btnS0001",
-         "Menu-Info": json.dumps({"menuNo": "15192", "menuCangVal": "R23AB00000161L_01",
-                                  "bsneClsfCd": "%EC%97%85130050", "scrnNo": "04997"})}
-    data = post_json(s, HUB + "/fm/fma/fmaa/Pst/selectNtcPstList.do", body, h)
-    rows = []
-    for x in data.get("dlPstL") or []:
-        if (x.get("inptDt") or "").replace("/", "")[:8] < frm:
-            continue
-        rows.append({"key": "HUB:" + str(x.get("pstNo")), "번호": str(x.get("pstNo")),
-                     "제목": clean(x.get("pstNm")), "작성기관": clean(x.get("kbrdrUntyGrpNm")),
-                     "등록일시": clean(x.get("inptDt"))[:16], "첨부": clean(x.get("untyAtchFileLst")),
-                     "조회수": x.get("pstInqCnt") or 0})
-    return rows
 
 
 # ---------------------------------------------------------------- 조회 이력
@@ -204,20 +211,19 @@ def load_state():
     return {}
 
 
-def mark_and_save(bids, notices, save=True):
+def mark_and_save(bids, save=True):
     """이전 조회 이력과 비교해 각 행에 '신규' 여부를 붙이고, 이력을 갱신."""
     state = load_state()
     seen = state.get("items", {})
     last_run = state.get("last_run")
     stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    for r in bids + notices:
+    for r in bids:
         r["신규"] = r["key"] not in seen
         r["최초조회"] = seen.get(r["key"], {}).get("first_seen", stamp)
     if save:
-        for r in bids + notices:
+        for r in bids:
             if r["신규"]:
-                seen[r["key"]] = {"first_seen": stamp,
-                                  "title": r.get("공고명") or r.get("제목", "")}
+                seen[r["key"]] = {"first_seen": stamp, "title": r["공고명"]}
         STATE.write_text(json.dumps({"last_run": stamp, "items": seen}, ensure_ascii=False, indent=1),
                          encoding="utf-8")
     return last_run, stamp
