@@ -337,16 +337,23 @@ def load_state():
 
 
 def mark_and_save(rows, save=True):
-    """이전 조회 이력과 비교해 각 행에 '신규' 여부를 붙이고, 이력을 갱신."""
+    """이전 조회 이력과 비교해 각 행에 '신규' 여부를 붙이고, 이력을 갱신.
+
+    신규 = 오늘 처음 조회된 항목. 같은 날 다시 조회해도 [신규]가 유지되고,
+    다음 날 이후 조회할 때부터 [신규]가 없어집니다.
+    """
     state = load_state()
     seen = state.get("items", {})
     last_run = state.get("last_run")
-    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    now = dt.datetime.now()
+    stamp, today = now.strftime("%Y-%m-%d %H:%M"), now.strftime("%Y-%m-%d")
     for r in rows:
-        r["신규"] = r["key"] not in seen
+        first = seen.get(r["key"], {}).get("first_seen", stamp)
+        r["최초조회"] = first
+        r["신규"] = first[:10] == today
     if save:
         for r in rows:
-            if r["신규"]:
+            if r["key"] not in seen:
                 seen[r["key"]] = {"first_seen": stamp, "title": r["제목"]}
         STATE.write_text(json.dumps({"last_run": stamp, "items": seen}, ensure_ascii=False, indent=1),
                          encoding="utf-8")

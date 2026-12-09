@@ -232,6 +232,6 @@ if sel:
         st.text(r["요약"])
 
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
-                    | {"신규": "Y" if r["신규"] else "", "나라장터 상세": r.get("상세링크", "")} for r in rows])
+                    | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
                    file_name=f"나라장터_입찰_사전규격_{dt.date.today():%Y%m%d}.csv", mime="text/csv")
