@@ -70,9 +70,9 @@ with st.container(border=True):
     search_clicked = b1.button("조회", type="primary", width="stretch")
     stop_clicked = b2.button("중지", width="stretch")
     b3.button("초기화", on_click=reset_conditions, width="stretch")
-    b4.checkbox("진행완료 제외", key="exclude_done",
-                help="입찰공고 중 세부절차상태가 '진행완료'인 공고(계약체결·개찰완료 등)는 목록에서 뺍니다. "
-                     "체크를 풀면 바로 다시 보입니다. (다시 조회할 필요 없음)")
+    b4.checkbox("완료제외", key="exclude_done",
+                help="끝난 항목을 목록에서 뺍니다. 입찰공고는 세부절차상태 '진행완료'(계약체결·개찰완료 등), "
+                     "사전규격은 진행상태 '마감'. 체크를 풀면 바로 다시 보입니다. (다시 조회할 필요 없음)")
 
 # ---------------------------------------------------------------- 중지
 # 조회 중에 [중지]를 누르면 Streamlit 이 진행 중인 조회를 끊고 화면을 다시 그립니다.
@@ -147,9 +147,16 @@ def unify(r, kind):
 
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]
-n_done = sum(r["진행상태"] == "진행완료" for r in rows)
-if st.session_state.exclude_done:   # [진행완료 제외] 체크 시 세부절차상태 '진행완료' 공고는 뺌
-    rows = [r for r in rows if r["진행상태"] != "진행완료"]
+
+
+def is_done(r):
+    """끝난 항목: 입찰은 세부절차상태 '진행완료', 사전규격은 진행상태 '마감'."""
+    return r["진행상태"] == ("진행완료" if r["구분"] == "입찰" else "마감")
+
+
+n_done = sum(is_done(r) for r in rows)
+if st.session_state.exclude_done:   # [완료제외] 체크 시 끝난 항목은 뺌
+    rows = [r for r in rows if not is_done(r)]
 # 정렬: 입찰 진행중 → 사전규격 게시중 → 나머지. 각 묶음 안에서는 게시일자(사전규격은 진행일자) 최신순
 rows.sort(key=lambda r: r["날짜"], reverse=True)
 rows.sort(key=lambda r: (not r["진행중"], r["구분"] != "입찰" if r["진행중"] else 0))
@@ -159,7 +166,7 @@ n_spec_ing = sum(r["진행중"] for r in rows if r["구분"] == "사전규격")
 n_new = sum(r["신규"] for r in rows)
 n_bid = sum(r["구분"] == "입찰" for r in rows)
 st.markdown(f"총 **{len(rows)}**건 (입찰 {n_bid}건 · 사전규격 {len(rows) - n_bid}건 / 신규 **{n_new}**건)"
-            + (f" · 진행완료 {n_done}건 제외됨" if st.session_state.exclude_done and n_done else ""))
+            + (f" · 완료(입찰 진행완료·사전규격 마감) {n_done}건 제외됨" if st.session_state.exclude_done and n_done else ""))
 
 # ---- 필터 버튼: [전체] [입찰 진행중] [사전규격 게시중] · 누르면 그 항목만 보여 줌 (다시 누르면 전체)
 flt = st.session_state.get("ing_filter")   # None=전체, "입찰", "사전규격"
