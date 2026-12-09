@@ -207,7 +207,7 @@ def style(row):
 event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
                      height=min(600, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
                      on_select="rerun", selection_mode="single-row", key=f"grid_{flt}",
-                     column_config={"No": st.column_config.NumberColumn(width="small"),
+                     column_config={"No": st.column_config.NumberColumn(width=40),   # 세 자리 숫자가 보이는 최소 폭
                                     "공고명(사업명)": st.column_config.LinkColumn(
                                         "공고명(사업명)", display_text=r"#(.+)$", width="large",
                                         help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
