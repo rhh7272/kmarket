@@ -11,8 +11,8 @@ import streamlit as st
 import g2b_collector as gc
 
 # 하나의 목록: 입찰공고목록 열을 기준으로, 사전규격공개 열을 같은 뜻의 칸에 맞춰 넣음
-COLUMNS = ["No", "구분", "상세", "업무구분", "공고구분", "번호", "공고명(사업명)", "공고기관",
-           "수요기관", "게시일시(마감일시)", "단계", "세부절차", "진행상태", "담당자", "업체등록수", "예산금액"]
+COLUMNS = ["No", "구분", "공고명(사업명)", "예산금액", "수요기관", "게시일시(마감일시)", "진행상태",
+           "업무구분", "공고구분", "번호", "공고기관", "단계", "세부절차", "담당자", "업체등록수"]
 # 진행중 색: 입찰은 초록, 사전규격은 파랑
 ING = {"입찰": {"row": "#e3f4e8", "cell": "#2e7d32"},
        "사전규격": {"row": "#e3edfb", "cell": "#1565c0"}}
@@ -167,16 +167,20 @@ f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_fil
           use_container_width=True)
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중) · 목록 맨 위에 모아 표시합니다. "
            "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
-           "[상세보기]를 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행을 선택하면 아래에 요약이 나옵니다.")
+           "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행 앞 칸을 선택하면 아래에 요약이 나옵니다.")
 
 shown = rows if flt is None else [r for r in rows if r["진행중"] and r["구분"] == flt]
 if not shown:
     st.info("해당 항목이 없습니다.")
     st.stop()
 
-df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i,
-                    "공고명(사업명)": ("[신규] " if r["신규"] else "") + r["제목"],
-                    "상세": r.get("상세링크", "")}
+def title_link(r):
+    """공고명 칸 값: 나라장터 상세 주소 뒤 '#' 에 공고명을 붙여 둠. 표에는 '#' 뒤의 공고명만 링크로 보임."""
+    title = ("[신규] " if r["신규"] else "") + r["제목"]
+    return f"{r.get('상세링크') or 'https://www.g2b.go.kr/'}#{title}"
+
+
+df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i, "공고명(사업명)": title_link(r)}
                    for i, r in enumerate(shown, 1)], columns=COLUMNS)
 
 
@@ -193,9 +197,10 @@ event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, use_contain
                      height=min(600, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
                      on_select="rerun", selection_mode="single-row", key=f"grid_{flt}",
                      column_config={"No": st.column_config.NumberColumn(width="small"),
-                                    "상세": st.column_config.LinkColumn("상세", display_text="상세보기",
-                                                                      help="나라장터 상세 화면을 새 탭으로 엽니다"),
-                                    "공고명(사업명)": st.column_config.TextColumn(width="large")})
+                                    "공고명(사업명)": st.column_config.LinkColumn(
+                                        "공고명(사업명)", display_text=r"#(.+)$", width="large",
+                                        help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
+                                    "예산금액": st.column_config.TextColumn(width=110)})
 sel = event.selection.rows
 if sel:
     r = shown[sel[0]]
@@ -206,7 +211,7 @@ if sel:
             btn.link_button("나라장터 상세보기 ↗", r["상세링크"], type="primary", use_container_width=True)
         st.text(r["요약"])
 
-out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c not in ("No", "상세")}
+out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
                     | {"신규": "Y" if r["신규"] else "", "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
                    file_name=f"나라장터_입찰_사전규격_{dt.date.today():%Y%m%d}.csv", mime="text/csv")
