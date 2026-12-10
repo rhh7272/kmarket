@@ -255,6 +255,8 @@ def spec_row(x):
         "공고기관": clean(x.get("tkcgDeptNm")),
         "담당자": clean(x.get("picNm")),
         "진행일자": ymd(x.get("prcsYmd")),
+        "사전규격공개일시": ymd(x.get("prcsYmd")),   # 상세 조회 후 실제 공개일시(시:분 포함)로 바뀜
+        "마감일시": "",                      # 상세 조회 후 의견등록마감일시가 들어감
         "진행상태": status,
         "참조여부": dash(x.get("rfrnYn")),
         "업체등록수": str(x.get("bfSpecOpnnCnt") or 0),   # 표에서 글자 열로 통일
@@ -275,6 +277,32 @@ def _fetch_specs(inst_field, name, frm, to):
         if len(res) < PAGE or page >= 20:
             return rows
         page += 1
+
+
+# 사전규격상세조회 화면 (의견등록마감일시·공개일시는 목록에 없고 상세에만 있음)
+SPEC_DETAIL_URL = G2B + "/pn/pnz/pnza/BfSpec/selectBfSpec.do"
+SPEC_DETAIL_HEADERS = {
+    "Content-Type": "application/json;charset=UTF-8",
+    "Accept": "application/json",
+    "Menu-Info": json.dumps({"menuNo": "01141", "menuCangVal": "PRVA004_02",
+                             "bsneClsfCd": "%EC%97%85130025", "scrnNo": "05929"}),
+}
+_spec_cache = {}   # 마감된 사전규격의 상세 정보 (더 바뀌지 않으므로 앱이 켜져 있는 동안 다시 받지 않음)
+
+
+def _spec_detail(reg_no):
+    """사전규격 상세에서 (공개일시, 의견등록마감일시) 를 받음. 예: ('2026/12/04 14:29', '2026/12/09 23:59')"""
+    m = post_json(SPEC_DETAIL_URL, {"dlParamM": {"bfSpecRegNo": reg_no, "prcmBsneSeCd": "", "opnnSqno": "",
+                                                 "jobType": ""}}, SPEC_DETAIL_HEADERS).get("dlBfSpecM") or {}
+    return clean(m.get("specRlsDt")), clean(m.get("opnnRegDdlnDt"))
+
+
+def _apply_spec_detail(r, info):
+    rls, ddln = info
+    if rls:
+        r["사전규격공개일시"] = r["날짜"] = rls
+    r["마감일시"] = ddln
+    r["요약"] += f"\n사전규격공개일시 : {rls or '-'}\n의견등록마감일시 : {ddln or '-'}"
 
 
 # ---------------------------------------------------------------- 조회
@@ -320,10 +348,31 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
                 add(futures[fut], x)
             if progress:
                 progress(f"나라장터 조회 중 ({done}/{len(tasks)})", result())
+
+        # 사전규격: 상세에서 의견등록마감일시(마감일시 칸에 표시)와 공개일시를 받아 채움
+        specs = list(found["specs"].values())
+        need = [r for r in specs if r["key"] not in _spec_cache]
+        for r in specs:
+            if r["key"] in _spec_cache:
+                _apply_spec_detail(r, _spec_cache[r["key"]])
+        futures = {pool.submit(_spec_detail, r["사전규격등록번호"]): r for r in need}
+        for done, fut in enumerate(as_completed(futures), 1):
+            r = futures[fut]
+            try:
+                info = fut.result()
+            except Exception as e:   # 상세 하나가 실패해도 목록은 보여 줌 (마감일시만 빈칸)
+                log.warning("사전규격 상세 조회 실패 %s: %s", r["사전규격등록번호"], e)
+                continue
+            _apply_spec_detail(r, info)
+            if r["진행상태"] == "마감":
+                _spec_cache[r["key"]] = info
+            if progress:
+                progress(f"사전규격 마감일시 조회 중 ({done}/{len(need)})", result())
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     res = result()
-    log.info("입찰공고 %d건, 사전규격 %d건 (조회 %d회)", len(res["bids"]), len(res["specs"]), len(tasks))
+    log.info("입찰공고 %d건, 사전규격 %d건 (조회 %d회 + 사전규격 상세 %d회)",
+             len(res["bids"]), len(res["specs"]), len(tasks), len(need))
     return res
 
 

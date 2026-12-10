@@ -10,8 +10,10 @@ import streamlit as st
 
 import g2b_collector as gc
 
+# 날짜 열: 입찰은 게시일시(입찰마감일시), 사전규격은 사전규격공개일시(의견등록마감일시)
+DATE_COL = "게시일시(마감일시)"
 # 하나의 목록: 입찰공고목록 열을 기준으로, 사전규격공개 열을 같은 뜻의 칸에 맞춰 넣음
-COLUMNS = ["No", "구분", "공고명(사업명)", "예산금액", "수요기관", "게시일시(마감일시)", "진행상태",
+COLUMNS = ["No", "구분", "공고명(사업명)", "예산금액", "수요기관", DATE_COL, "진행상태",
            "업무구분", "공고구분", "번호", "공고기관", "단계", "세부절차", "담당자", "업체등록수"]
 # 진행중 색: 입찰은 초록, 사전규격은 파랑
 ING = {"입찰": {"row": "#e3f4e8", "cell": "#2e7d32"},
@@ -140,10 +142,11 @@ def unify(r, kind):
     """입찰공고·사전규격 행을 하나의 목록 열로 맞춤."""
     if kind == "입찰":
         return {**r, "구분": "입찰", "공고구분": r["구분"], "번호": r["입찰공고번호"],
-                "게시일시(마감일시)": r["게시일시(입찰마감일시)"], "진행상태": r["세부절차상태"],
+                DATE_COL: r["게시일시(입찰마감일시)"], "진행상태": r["세부절차상태"],
                 "담당자": "", "업체등록수": ""}
     return {**r, "구분": "사전규격", "공고구분": "-", "번호": r["사전규격등록번호"],
-            "게시일시(마감일시)": r["진행일자"], "단계": "사전규격", "세부절차": "-"}
+            # 사전규격은 마감일시 대신 의견등록마감일시
+            DATE_COL: f"{r.get('사전규격공개일시') or r['진행일자']} ({r.get('마감일시') or '-'})", "단계": "사전규격", "세부절차": "-"}
 
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]
@@ -227,7 +230,9 @@ event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stre
                                     "공고명(사업명)": st.column_config.LinkColumn(
                                         "공고명(사업명)", display_text=r"#(.+)$", width="large",
                                         help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
-                                    "예산금액": st.column_config.TextColumn(width=110)})
+                                    "예산금액": st.column_config.TextColumn(width=110),
+                                    DATE_COL: st.column_config.TextColumn(
+                                        help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시)")})
 sel = event.selection.rows
 if sel:
     r = shown[sel[0]]
