@@ -73,8 +73,9 @@ with st.container(border=True):
     stop_clicked = b2.button("중지", width="stretch")
     b3.button("초기화", on_click=reset_conditions, width="stretch")
     b4.checkbox("완료제외", key="exclude_done",
-                help="끝난 항목을 목록에서 뺍니다. 입찰공고는 세부절차상태 '진행완료'(계약체결·개찰완료 등), "
-                     "사전규격은 진행상태 '마감'. 체크를 풀면 바로 다시 보입니다. (다시 조회할 필요 없음)")
+                help="끝난 항목을 목록에서 뺍니다. 마감일시(사전규격은 의견등록마감일시)가 지난 항목은 "
+                     "상태가 '진행중'이어도 끝난 것으로 봅니다. 마감일시가 없으면 입찰 '진행완료', "
+                     "사전규격 '마감'. 체크를 풀면 바로 다시 보입니다. (다시 조회할 필요 없음)")
 
 # ---------------------------------------------------------------- 중지
 # 조회 중에 [중지]를 누르면 Streamlit 이 진행 중인 조회를 끊고 화면을 다시 그립니다.
@@ -151,25 +152,31 @@ def unify(r, kind):
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]
 
-# 마감일시(사전규격은 의견등록마감일시)가 아직 지나지 않았으면 상태와 상관없이 진행중으로 봄.
+# 진행중/완료는 마감일시(사전규격은 의견등록마감일시)를 먼저 봄. 상태 글자와 상관없이
+#   마감 전 → 진행중, 마감 지남 → 완료.  마감일시가 없을 때만 나라장터 상태로 판단.
 # 화면을 그릴 때마다 지금 시각(한국 시간)으로 다시 판단함. (Streamlit Cloud 서버는 UTC라서 +9시간)
 NOW = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).replace(tzinfo=None)
 
 
-def before_deadline(r):
+def deadline(r):
     try:
-        return dt.datetime.strptime((r.get("마감일시") or "").strip()[:16], "%Y/%m/%d %H:%M") >= NOW
+        return dt.datetime.strptime((r.get("마감일시") or "").strip()[:16], "%Y/%m/%d %H:%M")
     except ValueError:   # 마감일시 없음
-        return False
+        return None
 
 
 for r in rows:
-    r["진행중"] = r["진행중"] or before_deadline(r)
+    d = deadline(r)
+    if d is not None:
+        r["진행중"] = d >= NOW
+        r["완료"] = d < NOW
+    else:
+        r["완료"] = r["진행상태"] == ("진행완료" if r["구분"] == "입찰" else "마감")
 
 
 def is_done(r):
-    """끝난 항목: 입찰은 세부절차상태 '진행완료', 사전규격은 진행상태 '마감'. (마감 전이라 진행중인 항목은 제외 안 함)"""
-    return not r["진행중"] and r["진행상태"] == ("진행완료" if r["구분"] == "입찰" else "마감")
+    """끝난 항목: 마감일시가 지난 항목. (마감일시가 없으면 입찰 '진행완료', 사전규격 '마감')"""
+    return r["완료"]
 
 
 n_done = sum(is_done(r) for r in rows)
@@ -184,7 +191,7 @@ n_spec_ing = sum(r["진행중"] for r in rows if r["구분"] == "사전규격")
 n_new = sum(r["신규"] for r in rows)
 n_bid = sum(r["구분"] == "입찰" for r in rows)
 st.markdown(f"총 **{len(rows)}**건 (입찰 {n_bid}건 · 사전규격 {len(rows) - n_bid}건 / 신규 **{n_new}**건)"
-            + (f" · 완료(입찰 진행완료·사전규격 마감) {n_done}건 제외됨" if st.session_state.exclude_done and n_done else ""))
+            + (f" · 완료(마감일시 지남 등) {n_done}건 제외됨" if st.session_state.exclude_done and n_done else ""))
 
 # ---- 필터 버튼: [전체] [입찰 진행중] [사전규격 게시중] · 누르면 그 항목만 보여 줌 (다시 누르면 전체)
 flt = st.session_state.get("ing_filter")   # None=전체, "입찰", "사전규격"
@@ -211,7 +218,7 @@ f2.button(f"입찰 진행중 {n_bid_ing}", key="f_bid", on_click=set_filter, arg
 f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_filter, args=("사전규격",),
           width="stretch")
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중), "
-           "또는 마감일시(사전규격은 의견등록마감일시)가 아직 지나지 않은 항목 · 목록 맨 위에 모아 표시합니다. "
+           "단 마감일시(사전규격은 의견등록마감일시)가 있으면 마감 전은 진행중, 지나면 완료로 봅니다 · 목록 맨 위에 모아 표시합니다. "
            "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
            "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행 앞 칸을 선택하면 아래에 요약이 나옵니다.")
 
