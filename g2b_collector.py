@@ -193,6 +193,7 @@ def bid_row(x):
         "공고기관": clean(x.get("oderInstUntyGrpNm")),
         "수요기관": clean(x.get("dmstNm")),
         "게시일시(입찰마감일시)": f"{post_dt} ({ddln or '-'})",
+        "마감일시": ddln,   # 화면에서 '아직 마감 전이면 진행중' 판단에 씀
         "단계": dash(x.get("stepBsneUntNm")),
         "세부절차": dash(x.get("prssBsneUntNm")),
         "세부절차상태": status,

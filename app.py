@@ -151,10 +151,25 @@ def unify(r, kind):
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]
 
+# 마감일시(사전규격은 의견등록마감일시)가 아직 지나지 않았으면 상태와 상관없이 진행중으로 봄.
+# 화면을 그릴 때마다 지금 시각(한국 시간)으로 다시 판단함. (Streamlit Cloud 서버는 UTC라서 +9시간)
+NOW = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).replace(tzinfo=None)
+
+
+def before_deadline(r):
+    try:
+        return dt.datetime.strptime((r.get("마감일시") or "").strip()[:16], "%Y/%m/%d %H:%M") >= NOW
+    except ValueError:   # 마감일시 없음
+        return False
+
+
+for r in rows:
+    r["진행중"] = r["진행중"] or before_deadline(r)
+
 
 def is_done(r):
-    """끝난 항목: 입찰은 세부절차상태 '진행완료', 사전규격은 진행상태 '마감'."""
-    return r["진행상태"] == ("진행완료" if r["구분"] == "입찰" else "마감")
+    """끝난 항목: 입찰은 세부절차상태 '진행완료', 사전규격은 진행상태 '마감'. (마감 전이라 진행중인 항목은 제외 안 함)"""
+    return not r["진행중"] and r["진행상태"] == ("진행완료" if r["구분"] == "입찰" else "마감")
 
 
 n_done = sum(is_done(r) for r in rows)
@@ -195,7 +210,8 @@ f1.button(f"전체 {len(rows)}", key="f_all", on_click=set_filter, args=(None,),
 f2.button(f"입찰 진행중 {n_bid_ing}", key="f_bid", on_click=set_filter, args=("입찰",), width="stretch")
 f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_filter, args=("사전규격",),
           width="stretch")
-st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중) · 목록 맨 위에 모아 표시합니다. "
+st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중), "
+           "또는 마감일시(사전규격은 의견등록마감일시)가 아직 지나지 않은 항목 · 목록 맨 위에 모아 표시합니다. "
            "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
            "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행 앞 칸을 선택하면 아래에 요약이 나옵니다.")
 
