@@ -5,7 +5,9 @@
 import datetime as dt
 import json
 import logging
+import re
 from collections import Counter
+from urllib.parse import quote_plus
 
 import pandas as pd
 import streamlit as st
@@ -576,6 +578,17 @@ if right is not None:
                         c2.markdown(f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**  \n"
                                     f"이번 투찰: {top['투찰금액']:,}원 ({top['투찰률'] or '-'})" if top["투찰금액"]
                                     else f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**")
+                        # 규모(매출·인원)는 나라장터에 없어서, 기업정보 사이트 검색으로 바로 가는 링크를 붙임 (새 탭)
+                        name = top["업체명"]
+                        bare = re.sub(r"\(주\)|㈜|\(유\)|주식회사|유한회사|\s+", " ", name).strip()
+                        q = quote_plus(f"{name} {top['대표자'] or ''} 기업정보".strip())
+                        st.markdown(
+                            "**규모(매출·인원) 보기** · "
+                            f"[구글](https://www.google.com/search?q={q}) · "
+                            f"[사람인](https://www.saramin.co.kr/zf_user/search/company?searchword={quote_plus(bare)}) · "
+                            f"[잡코리아](https://www.jobkorea.co.kr/Search/?stext={quote_plus(bare)}&tabType=corp)",
+                            help="매출·인원 같은 규모 정보는 로그인 없이 볼 수 있는 나라장터 화면에 없어서, "
+                                 "업체명으로 기업정보 사이트를 검색하는 링크를 보여 줍니다. 누르면 새 탭으로 열립니다.")
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
                     | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
