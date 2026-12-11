@@ -308,6 +308,20 @@ def _apply_spec_detail(r, info):
 
 
 # ---------------------------------------------------------------- 조회
+WORKERS = 6   # 나라장터에 동시에 보내는 요청 수 (너무 많으면 접속이 막힐 수 있음)
+
+
+def _split_period(frm, to, days):
+    """'YYYYMMDD' 기간을 days 일씩 겹치지 않게 나눔. 예: 6개월 → 한 달씩 6~7구간."""
+    s, e = dt.datetime.strptime(frm, "%Y%m%d").date(), dt.datetime.strptime(to, "%Y%m%d").date()
+    out = []
+    while s <= e:
+        end = min(e, s + dt.timedelta(days=days - 1))
+        out.append((f"{s:%Y%m%d}", f"{end:%Y%m%d}"))
+        s = end + dt.timedelta(days=1)
+    return out
+
+
 def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
     """대상기관(수요기관·공고기관)의 입찰공고와 사전규격공개를 받아서, 제목에 검색어가 들어간 것만 남김.
 
@@ -316,9 +330,13 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
     progress(msg, partial) 은 조회 하나가 끝날 때마다 호출되며 partial 은 그때까지 찾은 결과입니다.
     (화면에서 [중지]를 누르면 이 호출 시점에 조회가 끊깁니다)
     """
-    names = [n for a in agencies for n in dict.fromkeys([a] + aliases.get(a, []))]
-    tasks = ([("bids", _fetch_bids, t, n) for n in names for t in ("DMST", "PBANCINST")]
-             + [("specs", _fetch_specs, f, n) for n in names for f in ("oderInstUntyGrpNm", "pbancInstUntyGrpNm")])
+    names = list(dict.fromkeys(n for a in agencies for n in [a] + aliases.get(a, [])))
+    # 나라장터는 기관명 일부로 찾으므로 '한국보건의료정보원'은 '보건의료정보원' 결과에 다 들어 있음 → 긴 이름은 빼서 호출 수를 줄임
+    names = [n for n in names if not any(o != n and o in n for o in names)]
+    # 공고기관(PBANCINST) 조회는 기간이 길수록 느려서(6개월 약 4.5초) 한 달씩 나눠 동시에 찾음 (약 1.5초)
+    tasks = ([("bids", _fetch_bids, "DMST", n, frm, to) for n in names]
+             + [("bids", _fetch_bids, "PBANCINST", n, f, t) for n in names for f, t in _split_period(frm, to, 31)]
+             + [("specs", _fetch_specs, f, n, frm, to) for n in names for f in ("oderInstUntyGrpNm", "pbancInstUntyGrpNm")])
     kw_norm = {k: _norm(k) for k in keywords}
     found = {"bids": {}, "specs": {}}
 
@@ -340,9 +358,9 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
             found[kind][row["key"]] = row
 
     _session()   # 첫 접속을 먼저 해 둠 (실패하면 여기서 G2BError)
-    pool = ThreadPoolExecutor(max_workers=4)   # 동시에 4건까지만 (나라장터 부담 줄이기)
+    pool = ThreadPoolExecutor(max_workers=WORKERS)   # 동시에 몇 건까지만 (나라장터 부담 줄이기)
     try:
-        futures = {pool.submit(fn, arg, n, frm, to): kind for kind, fn, arg, n in tasks}
+        futures = {pool.submit(fn, arg, n, f, t): kind for kind, fn, arg, n, f, t in tasks}
         if progress:
             progress(f"나라장터 조회 중 (0/{len(tasks)})", result())
         for done, fut in enumerate(as_completed(futures), 1):
@@ -465,18 +483,16 @@ def fetch_history(term, agency=None, aliases=None, years=HISTORY_YEARS, today=No
             "prcmBsneSeCd": "0000 조070001 조070002 조070003 조070004 조070005",
             "frcpYn": "Y", "rsrvYn": "Y", "laseYn": "Y", "chkBsneAllYn": "Y",
             "lastIndex": 500, "firstIndex": 1, "inqEnd": "Y", "stepBarYn": "", "pbancKndCd": "공440002"}
-    # 5년을 한 번에 찾으면 나라장터가 30초 넘게 걸려서, 1년씩 나눠 동시에 찾음 (약 8초)
-    def years_back(d, n):   # 2월 29일이면 28일로
-        return d.replace(year=d.year - n, day=min(d.day, 28) if d.month == 2 else d.day)
-
-    spans = [(years_back(today, i + 1) + dt.timedelta(days=1), years_back(today, i)) for i in range(years)]
+    # 나라장터 개찰결과 검색은 기간에 비례해 느림 (5년 한 번 30초+, 1년 7초) → 반년씩 나눠 한꺼번에 찾음 (약 4초)
+    start = today.replace(year=today.year - years, day=min(today.day, 28) if today.month == 2 else today.day)
+    spans = _split_period(f"{start + dt.timedelta(days=1):%Y%m%d}", f"{today:%Y%m%d}", 183)
 
     def one(span):
-        b = dict(body, onbsYmdStr=f"{span[0]:%Y%m%d}", onbsYmdEnd=f"{span[1]:%Y%m%d}")
+        b = dict(body, onbsYmdStr=span[0], onbsYmdEnd=span[1])
         return (post_json(ONBS_LIST_URL, {"dlSrchOnbsRsltClsfListInM": b}, ONBS_LIST_HEADERS)
                 .get("result") or {}).get("onbsRsltClsfList") or []
 
-    with ThreadPoolExecutor(max_workers=years) as pool:
+    with ThreadPoolExecutor(max_workers=len(spans)) as pool:   # 반년 10구간을 한꺼번에 (클릭할 때 한 번뿐이라 부담 적음)
         seen, items = set(), []
         for part in pool.map(one, spans):
             for x in part:
@@ -488,7 +504,7 @@ def fetch_history(term, agency=None, aliases=None, years=HISTORY_YEARS, today=No
         items = [x for x in items if _match_agency([x.get("dmstGrpNm")], [agency], aliases or {})]
     done = [x for x in items if clean(x.get("bidPgstCd")) == "개찰완료"]
     found = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futs = {pool.submit(_onbs_detail, x): x["bidPbancNoPbancOrd"] for x in done}
         for f in as_completed(futs):
             try:

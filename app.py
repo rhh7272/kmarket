@@ -295,9 +295,9 @@ if i is not None:
 sel = next((r for r in shown if r["key"] == st.session_state.get("hist_key")), None)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
 def winner_history(term, agency):
-    """같은 검색어·기관이면 1시간 동안 다시 조회하지 않음."""
+    """같은 검색어·기관이면 6시간 동안 다시 조회하지 않음 (지난 개찰결과는 바뀌지 않음)."""
     return gc.fetch_history(term, agency, cfg.get("agency_aliases", {}))
 
 
@@ -328,7 +328,7 @@ with right:
             st.warning("검색어를 두 글자 이상 넣어 주세요.")
         else:
             try:
-                with st.spinner(f"나라장터 개찰결과 {gc.HISTORY_YEARS}년치 조회 중… (10초 안팎)"):
+                with st.spinner(f"나라장터 개찰결과 {gc.HISTORY_YEARS}년치 조회 중… (5초 안팎)"):
                     hist = winner_history(term.strip(), agency if same else None)
                     short = gc.short_term(term.strip())
                     if not hist and short:   # 없으면 시스템 이름(첫 낱말)만으로 한 번 더
