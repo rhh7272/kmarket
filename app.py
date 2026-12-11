@@ -3,11 +3,13 @@
 실행:  streamlit run app.py
 """
 import datetime as dt
+import json
 import logging
 from collections import Counter
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import g2b_collector as gc
 
@@ -307,11 +309,9 @@ if i is not None:
 sel = next((r for r in shown if r["key"] == st.session_state.get("hist_key")), None)
 
 # 왼쪽 목록 / 오른쪽 이력 사이의 세로 막대를 마우스로 끌어 폭을 바꿈 (바꾼 비율은 브라우저에 기억)
-SPLITTER_JS = """
-<script>
+SPLITTER_CORE = """
 (() => {
-  const doc = window.parent && window.parent.document ? window.parent.document : document;
-  const win = doc.defaultView || window;
+  const doc = document, win = window;
   if (win.__g2bSplitter) return;            // 한 번만 설치 (다시 그려져도 아래 감시가 막대를 다시 붙임)
   win.__g2bSplitter = true;
   const KEY = "g2b_split_pct";
@@ -319,7 +319,7 @@ SPLITTER_JS = """
   function apply() {
     const marker = doc.querySelector(".st-key-split_left");
     if (!marker) return;
-    const lcol = marker.closest('[data-testid="stColumn"]');
+    const lcol = marker.closest('[data-testid="stColumn"], [data-testid="column"]');
     const block = lcol && lcol.parentElement;
     const rcol = lcol && lcol.nextElementSibling;
     if (!block || !rcol) return;
@@ -329,15 +329,21 @@ SPLITTER_JS = """
     if (lcol.querySelector(":scope > .g2b-splitter")) return;
     const bar = doc.createElement("div");
     bar.className = "g2b-splitter"; bar.title = "끌어서 목록/이력 폭 조절 (두 번 누르면 원래대로)";
-    bar.style.cssText = "position:absolute;top:0;right:-1.25rem;width:1rem;height:100%;cursor:col-resize;z-index:5;" +
-                        "display:flex;justify-content:center;";
+    bar.style.cssText = "position:absolute;top:0;right:-1.4rem;width:1.3rem;height:100%;cursor:col-resize;z-index:50;" +
+                        "display:flex;justify-content:center;align-items:flex-start;";
     // (스크립트 안에 태그 모양 글자가 있으면 Streamlit 이 스크립트를 지워 버려서 createElement 로 만듦)
     const line = doc.createElement("div");
-    line.style.cssText = "width:3px;height:100%;border-radius:2px;background:#d0d7e2";
-    bar.appendChild(line);
-    bar.onmouseenter = () => bar.firstChild.style.background = "#1c3f94";
-    bar.onmouseleave = () => bar.firstChild.style.background = "#d0d7e2";
-    bar.ondblclick = () => { win.localStorage.removeItem(KEY); apply(); };
+    line.style.cssText = "width:6px;height:100%;min-height:300px;border-radius:3px;background:#b8c2d3;" +
+                         "box-shadow:inset 0 0 0 1px #9aa6ba;transition:background .15s";
+    const grip = doc.createElement("div");   // 가운데 손잡이 (⋮)
+    grip.textContent = "⋮";
+    grip.style.cssText = "position:absolute;top:120px;width:1.3rem;height:44px;display:flex;align-items:center;" +
+                         "justify-content:center;background:#fff;border:1px solid #9aa6ba;border-radius:6px;" +
+                         "color:#4a5568;font-weight:bold;font-size:18px;box-shadow:0 1px 3px rgba(0,0,0,.15)";
+    bar.appendChild(line); bar.appendChild(grip);
+    bar.onmouseenter = () => { line.style.background = "#1c3f94"; grip.style.borderColor = "#1c3f94"; };
+    bar.onmouseleave = () => { line.style.background = "#b8c2d3"; grip.style.borderColor = "#9aa6ba"; };
+    bar.ondblclick = () => { win.localStorage.removeItem(KEY); apply(); win.dispatchEvent(new Event("resize")); };
     bar.onmousedown = (e) => {
       e.preventDefault();
       doc.body.style.userSelect = "none"; doc.body.style.cursor = "col-resize";
@@ -359,13 +365,17 @@ SPLITTER_JS = """
   new win.MutationObserver(apply).observe(doc.body, {childList: true, subtree: true});
   apply();
 })();
-</script>
 """
+# 컴포넌트(iframe)는 이력을 닫으면 사라지므로, 실제 코드는 앱 화면(부모 문서)에 script 로 심어 계속 살아 있게 함
+SPLITTER_JS = ("<script>(() => { const p = window.parent; if (!p || p.__g2bSplitter) return;"
+               " const s = p.document.createElement('script'); s.textContent = " + json.dumps(SPLITTER_CORE) +
+               "; p.document.head.appendChild(s); })();</script>")
 
 if sel is None:
     left, right = st.container(), None
 else:
-    st.html(SPLITTER_JS, unsafe_allow_javascript=True, width="content")
+    # 스크립트는 높이 0 짜리 컴포넌트(iframe)에서 실행 → Streamlit 버전과 상관없이 동작 (Cloud 포함)
+    components.html(SPLITTER_JS, height=0)
     lc, rc = st.columns([3, 2], gap="medium")
     left, right = lc.container(key="split_left"), rc.container(key="split_right")
 with left:
