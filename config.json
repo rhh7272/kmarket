@@ -3,6 +3,7 @@
   "agencies": ["한국보건의료정보원", "한국사회보장원"],
   "search_months": 6,
   "exclude_done": true,
+  "exclude_spec_done": true,
   "agency_aliases": {
     "한국보건의료정보원": ["보건의료정보원"],
     "한국사회보장원": ["사회보장원", "사회보장정보원"]
