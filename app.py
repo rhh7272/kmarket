@@ -263,24 +263,16 @@ def style(row):
     return [""] * len(row)
 
 
-# ---- 화면 나눔: 왼쪽 목록 · 오른쪽 선정업체 이력
-left, right = st.columns([3, 2], gap="medium")
-with left:
-    event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
-                         height=min(640, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
-                         on_select="rerun", selection_mode="single-cell", key=f"grid_{flt}",
-                         column_config={"No": st.column_config.NumberColumn(width=40),   # 세 자리 숫자가 보이는 최소 폭
-                                        "공고명(사업명)": st.column_config.LinkColumn(
-                                            "공고명(사업명)", display_text=r"#(.+)$", width="large",
-                                            help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
-                                        "예산금액": st.column_config.TextColumn(width=110),
-                                        DATE_COL: st.column_config.TextColumn(
-                                            help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시)")})
+# ---- 화면 나눔: 처음에는 목록만 전체 폭으로 보이고, 목록에서 공고명이 아닌 칸을 누르면
+#      오른쪽에 선정업체 이력이 열림 (그래서 목록을 그리기 전에 누른 칸을 먼저 확인함)
+grid_key = f"grid_{flt}"
 
 
-def clicked_row(ev):
-    """누른 칸의 (행 번호, 열 이름). 공고명 칸은 링크라서 이력 선택으로 치지 않음."""
-    for cell in getattr(ev.selection, "cells", None) or []:
+def clicked_row(state):
+    """표에서 누른 칸의 행 번호. 공고명 칸은 링크라서 이력 열기로 치지 않음."""
+    selection = (state.get("selection") if isinstance(state, dict) else getattr(state, "selection", None)) or {}
+    cells = selection.get("cells") if isinstance(selection, dict) else getattr(selection, "cells", None)
+    for cell in cells or []:
         row, col = (cell.get("row"), cell.get("column")) if isinstance(cell, dict) else (cell[0], cell[1])
         if isinstance(col, int):
             col = COLUMNS[col] if 0 <= col < len(COLUMNS) else ""
@@ -289,10 +281,32 @@ def clicked_row(ev):
     return None
 
 
-i = clicked_row(event)
+def close_history():
+    """[이력 닫기]: 오른쪽을 숨기고 표의 선택도 지움 (같은 칸을 다시 누르면 다시 열림)."""
+    st.session_state.hist_key = None
+    st.session_state[grid_key] = {"selection": {"rows": [], "columns": [], "cells": []}}
+
+
+i = clicked_row(st.session_state.get(grid_key))
 if i is not None:
     st.session_state.hist_key = shown[i]["key"]
 sel = next((r for r in shown if r["key"] == st.session_state.get("hist_key")), None)
+
+if sel is None:
+    left, right = st.container(), None
+else:
+    left, right = st.columns([3, 2], gap="medium")
+with left:
+    st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
+                 height=min(640, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
+                 on_select="rerun", selection_mode="single-cell", key=grid_key,
+                 column_config={"No": st.column_config.NumberColumn(width=40),   # 세 자리 숫자가 보이는 최소 폭
+                                "공고명(사업명)": st.column_config.LinkColumn(
+                                    "공고명(사업명)", display_text=r"#(.+)$", width="large",
+                                    help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
+                                "예산금액": st.column_config.TextColumn(width=110),
+                                DATE_COL: st.column_config.TextColumn(
+                                    help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시)")})
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
@@ -301,11 +315,9 @@ def winner_history(term, agency):
     return gc.fetch_history(term, agency, cfg.get("agency_aliases", {}))
 
 
-with right:
-    if sel is None:
-        st.info(f"왼쪽 목록에서 **공고명이 아닌 칸**(구분·예산금액·수요기관 등)을 누르면 "
-                f"그 사업의 최근 {gc.HISTORY_YEARS}년 개찰결과와 선정(1순위) 업체가 여기에 나옵니다.")
-    else:
+if right is not None:
+    with right:
+        st.button("✕ 이력 닫기", key="close_hist", on_click=close_history)
         with st.container(border=True):
             top, btn = st.columns([3, 1.3], vertical_alignment="center")
             top.markdown(f"**{sel['제목']}**  \n{sel['구분']} · {sel['번호']} · {sel['수요기관']}")
