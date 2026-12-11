@@ -4,6 +4,7 @@
 """
 import datetime as dt
 import logging
+from collections import Counter
 
 import pandas as pd
 import streamlit as st
@@ -222,12 +223,14 @@ f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_fil
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중), "
            "단 마감일시(사전규격은 의견등록마감일시)가 있으면 마감 전은 진행중, 지나면 완료로 봅니다 · 목록 맨 위에 모아 표시합니다. "
            "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
-           "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 행 앞 칸을 선택하면 아래에 요약이 나옵니다.")
+           "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 공고명 말고 다른 칸을 누르면 오른쪽에 "
+           f"최근 {gc.HISTORY_YEARS}년 선정업체 이력이 나옵니다.")
 
 shown = rows if flt is None else [r for r in rows if r["진행중"] and r["구분"] == flt]
 if not shown:
     st.info("해당 항목이 없습니다.")
     st.stop()
+
 
 def title_link(r):
     """공고명 칸 값: 나라장터 상세 주소 뒤 '#' 에 공고명을 붙여 둠. 표에는 '#' 뒤의 공고명만 링크로 보임."""
@@ -248,25 +251,109 @@ def style(row):
     return [""] * len(row)
 
 
-event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
-                     height=min(600, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
-                     on_select="rerun", selection_mode="single-row", key=f"grid_{flt}",
-                     column_config={"No": st.column_config.NumberColumn(width=40),   # 세 자리 숫자가 보이는 최소 폭
-                                    "공고명(사업명)": st.column_config.LinkColumn(
-                                        "공고명(사업명)", display_text=r"#(.+)$", width="large",
-                                        help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
-                                    "예산금액": st.column_config.TextColumn(width=110),
-                                    DATE_COL: st.column_config.TextColumn(
-                                        help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시)")})
-sel = event.selection.rows
-if sel:
-    r = shown[sel[0]]
-    with st.container(border=True):
-        top, btn = st.columns([4, 1], vertical_alignment="center")
-        top.markdown(f"**{r['구분']} 요약 · {r['번호']}**")
-        if r.get("상세링크"):
-            btn.link_button("나라장터 상세보기 ↗", r["상세링크"], type="primary", width="stretch")
-        st.text(r["요약"])
+# ---- 화면 나눔: 왼쪽 목록 · 오른쪽 선정업체 이력
+left, right = st.columns([3, 2], gap="medium")
+with left:
+    event = st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
+                         height=min(640, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
+                         on_select="rerun", selection_mode="single-cell", key=f"grid_{flt}",
+                         column_config={"No": st.column_config.NumberColumn(width=40),   # 세 자리 숫자가 보이는 최소 폭
+                                        "공고명(사업명)": st.column_config.LinkColumn(
+                                            "공고명(사업명)", display_text=r"#(.+)$", width="large",
+                                            help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
+                                        "예산금액": st.column_config.TextColumn(width=110),
+                                        DATE_COL: st.column_config.TextColumn(
+                                            help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시)")})
+
+
+def clicked_row(ev):
+    """누른 칸의 (행 번호, 열 이름). 공고명 칸은 링크라서 이력 선택으로 치지 않음."""
+    for cell in getattr(ev.selection, "cells", None) or []:
+        row, col = (cell.get("row"), cell.get("column")) if isinstance(cell, dict) else (cell[0], cell[1])
+        if isinstance(col, int):
+            col = COLUMNS[col] if 0 <= col < len(COLUMNS) else ""
+        if col != "공고명(사업명)" and row is not None and 0 <= row < len(shown):
+            return row
+    return None
+
+
+i = clicked_row(event)
+if i is not None:
+    st.session_state.hist_key = shown[i]["key"]
+sel = next((r for r in shown if r["key"] == st.session_state.get("hist_key")), None)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def winner_history(term, agency):
+    """같은 검색어·기관이면 1시간 동안 다시 조회하지 않음."""
+    return gc.fetch_history(term, agency, cfg.get("agency_aliases", {}))
+
+
+with right:
+    if sel is None:
+        st.info(f"왼쪽 목록에서 **공고명이 아닌 칸**(구분·예산금액·수요기관 등)을 누르면 "
+                f"그 사업의 최근 {gc.HISTORY_YEARS}년 개찰결과와 선정(1순위) 업체가 여기에 나옵니다.")
+    else:
+        with st.container(border=True):
+            top, btn = st.columns([3, 1.3], vertical_alignment="center")
+            top.markdown(f"**{sel['제목']}**  \n{sel['구분']} · {sel['번호']} · {sel['수요기관']}")
+            if sel.get("상세링크"):
+                btn.link_button("나라장터 상세 ↗", sel["상세링크"], width="stretch")
+            with st.expander("요약"):
+                st.text(sel["요약"])
+
+        st.markdown(f"##### 최근 {gc.HISTORY_YEARS}년 선정업체 이력")
+        agency = gc._match_agency([sel.get("수요기관"), sel.get("공고기관")],
+                                  split_list(st.session_state.agencies), cfg.get("agency_aliases", {}))
+        k = sel["key"]
+        t1, t2 = st.columns([3, 1.3], vertical_alignment="bottom")
+        term = t1.text_input("과거 공고 검색어", value=gc.history_term(sel["제목"]), key=f"hterm_{k}",
+                             help="사업명에서 연도·(긴급)·(2차) 같은 해마다 바뀌는 말을 뺀 것입니다. "
+                                  "결과가 적으면 더 짧게, 엉뚱한 사업이 섞이면 더 길게 고쳐 보세요.")
+        same = t2.checkbox("같은 수요기관만", value=bool(agency), key=f"hsame_{k}", disabled=not agency,
+                           help=f"수요기관이 '{agency}'(예전 이름 포함)인 공고만 봅니다." if agency else None)
+        if len(term.strip()) < 2:
+            st.warning("검색어를 두 글자 이상 넣어 주세요.")
+        else:
+            try:
+                with st.spinner(f"나라장터 개찰결과 {gc.HISTORY_YEARS}년치 조회 중… (10초 안팎)"):
+                    hist = winner_history(term.strip(), agency if same else None)
+                    short = gc.short_term(term.strip())
+                    if not hist and short:   # 없으면 시스템 이름(첫 낱말)만으로 한 번 더
+                        hist = winner_history(short, agency if same else None)
+                        if hist:
+                            st.caption(f"'{term.strip()}' 로는 결과가 없어 **'{short}'** 로 찾았습니다.")
+            except gc.G2BError as e:
+                hist = None
+                st.error(f"{e} 잠시 후 다시 눌러 주세요.")
+            if hist is not None and not hist:
+                st.info(f"최근 {gc.HISTORY_YEARS}년 개찰결과가 없습니다. 검색어를 줄이거나 바꿔 보세요.")
+            elif hist:
+                wins = Counter(h["1순위 업체"] for h in hist if h["1순위 업체"])
+                if wins:
+                    st.markdown("**업체별 선정 횟수**  \n" + " · ".join(f"{n} **{c}회**" for n, c in wins.most_common()))
+                # 좁은 오른쪽 칸에서 업체가 먼저 보이도록 업체·결과·금액을 앞에, 공고명은 뒤에
+                hdf = pd.DataFrame([{"개찰일": h["개찰일"], "1순위 업체": h["1순위 업체"] or "-", "결과": h["결과"],
+                                     "투찰금액": h["투찰금액"], "투찰률(%)": h["투찰률(%)"], "참가": h["참가업체수"],
+                                     "공고명": f"{h['상세링크']}#{h['공고명']}", "수요기관": h["수요기관"]}
+                                    for h in hist])
+
+                def gray(row):   # 유찰 등 업체가 없는 줄은 흐리게
+                    return ["color: #9e9e9e" if row["결과"] != "개찰완료" else ""] * len(row)
+
+                st.dataframe(hdf.style.apply(gray, axis=1), hide_index=True, width="stretch",
+                             height=min(560, 42 + 36 * len(hdf)),
+                             column_config={"개찰일": st.column_config.TextColumn(width=85),
+                                            "1순위 업체": st.column_config.TextColumn(width=150),
+                                            "공고명": st.column_config.LinkColumn(
+                                                "공고명", display_text=r"#(.+)$", width="medium",
+                                                help="누르면 나라장터 입찰공고 상세가 새 탭으로 열립니다"),
+                                            "결과": st.column_config.TextColumn(width=70),
+                                            "참가": st.column_config.TextColumn(width=45, help="참가 업체 수"),
+                                            "투찰금액": st.column_config.TextColumn(width=110)})
+                st.caption("나라장터 입찰 > 개찰/낙찰 > 개찰결과 기준. 1순위 업체 = 개찰결과 1순위"
+                           "(협상에 의한 계약은 협상 1순위라 금액이 비어 있을 수 있음). "
+                           "조달데이터허브 보고서는 로그인해야 열려서 같은 내용이 있는 나라장터 화면을 씁니다.")
 
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
                     | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])

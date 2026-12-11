@@ -4,6 +4,7 @@ import datetime as dt
 import html
 import json
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -375,6 +376,115 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
     log.info("입찰공고 %d건, 사전규격 %d건 (조회 %d회 + 사전규격 상세 %d회)",
              len(res["bids"]), len(res["specs"]), len(tasks), len(need))
     return res
+
+
+# ---------------------------------------------------------------- 선정업체 이력 (5년)
+# 조달데이터허브 보고서는 로그인해야 열려서, 같은 정보가 있는 나라장터
+# 입찰 > 개찰/낙찰 > 개찰결과분류조회 / 개찰결과 화면을 씀 (로그인 필요 없음)
+ONBS_LIST_URL = G2B + "/pb/pbo/pboc/OnbsRslt/selectOnbsRsltClsfList.do"
+ONBS_LIST_HEADERS = {
+    "Content-Type": "application/json;charset=UTF-8", "Accept": "application/json",
+    "Menu-Info": json.dumps({"menuNo": "01522", "menuCangVal": "PBOC006_01",
+                             "bsneClsfCd": "%EC%97%85130028", "scrnNo": "02117"}),
+}
+ONBS_DETAIL_URL = G2B + "/pb/pbo/pboc/OnbsRslt/selectOnbsRsltSbidGods.do"
+ONBS_DETAIL_HEADERS = {
+    "Content-Type": "application/json;charset=UTF-8", "Accept": "application/json",
+    "Menu-Info": json.dumps({"menuNo": "01523", "menuCangVal": "PBOC007_01",
+                             "bsneClsfCd": "%EC%97%85130028", "scrnNo": "02128"}),
+}
+HISTORY_YEARS = 5
+_onbs_cache = {}   # 개찰이 끝난 공고의 업체 결과는 바뀌지 않으므로 앱이 켜져 있는 동안 재사용
+
+_YEAR_PAT = re.compile(r"[\(\[]?\s*(?:19|20)\d{2}\s*(?:년도|년|~\s*(?:19|20)?\d{2,4}\s*년?)?\s*[\)\]]?")
+_NOISE_PAT = re.compile(r"[\(\[]\s*(?:긴급|재공고|재입찰|변경|정정|취소|\d+\s*차(?:년도)?)\s*[\)\]]")
+
+
+def history_term(title):
+    """사업명에서 해마다 바뀌는 부분(연도, (긴급)·(2차) 등)을 빼서 과거 공고 검색어로 씀.
+    예: '2027년 지역보건의료정보시스템 유지관리' → '지역보건의료정보시스템 유지관리'"""
+    t = _NOISE_PAT.sub(" ", clean(title))
+    t = _YEAR_PAT.sub(" ", t)
+    t = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", t)          # 괄호 안 (HINS)·(행복이음) 등은 해마다 다르게 적혀서 뺌
+    t = re.sub(r"\s+", " ", t).strip(" -·_")
+    t = re.sub(r"\s*(사업|용역)$", "", t)                    # '… 유지관리 사업' / '… 유지관리' 둘 다 찾도록
+    return t.strip(" -·_")
+
+
+def short_term(term):
+    """결과가 없을 때 다시 찾을 짧은 검색어: 첫 낱말(보통 시스템 이름). 예: '전자의무기록시스템 인증관리 포털' → '전자의무기록시스템'"""
+    first = term.split(" ")[0] if term else ""
+    return first if len(first) >= 4 and first != term else ""
+
+
+def _onbs_detail(x):
+    """개찰결과 화면의 업체 목록 → (1순위 업체, 투찰금액, 투찰률, 참가업체수)."""
+    key = x["bidPbancNoPbancOrd"] + "/" + clean(x.get("bidClsfNo")) + "/" + clean(x.get("bidPrgrsOrd"))
+    if key in _onbs_cache:
+        return _onbs_cache[key]
+    body = {"bidPbancNo": x["bidPbancNo"], "bidPbancOrd": x["bidPbancOrd"], "bidClsfNo": x.get("bidClsfNo") or "1",
+            "bidPrgrsOrd": x.get("bidPrgrsOrd") or "000", "prcmBsneSeCd": x.get("prcmBsneSeCd") or "",
+            "bidPgstCd": x.get("bidPgstCd") or "", "bzmnRegNo": "", "reOpenPbancYN": "",
+            "currentPage": 1, "recordCountPerPage": "10"}
+    res = post_json(ONBS_DETAIL_URL, {"dlSrchOnbsRsltBidInM": body}, ONBS_DETAIL_HEADERS).get("result") or {}
+    firms = res.get("successBidInfo") or []
+    top = min(firms, key=lambda f: (f.get("onbsRnkg") or 9999, f.get("onbsRnkgOrd") or 0)) if firms else {}
+    info = (clean(top.get("grpNm")), top.get("bdngAmt"), clean(top.get("bdrt")),
+            (firms[0].get("totCnt") or len(firms)) if firms else 0)
+    _onbs_cache[key] = info
+    return info
+
+
+def fetch_history(term, agency=None, aliases=None, years=HISTORY_YEARS, today=None):
+    """사업명 검색어로 최근 N년 개찰결과를 찾아 1순위(선정) 업체를 붙여 돌려줌 (개찰일 최신순).
+    agency 를 주면 수요기관이 그 기관(별칭 포함)인 공고만 남김."""
+    today = today or dt.date.today()
+    body = {"bidPbancNo": "", "bidPbancOrd": "", "bidPbancNm": term,
+            "prcmBsneSeCd": "0000 조070001 조070002 조070003 조070004 조070005",
+            "frcpYn": "Y", "rsrvYn": "Y", "laseYn": "Y", "chkBsneAllYn": "Y",
+            "lastIndex": 500, "firstIndex": 1, "inqEnd": "Y", "stepBarYn": "", "pbancKndCd": "공440002"}
+    # 5년을 한 번에 찾으면 나라장터가 30초 넘게 걸려서, 1년씩 나눠 동시에 찾음 (약 8초)
+    def years_back(d, n):   # 2월 29일이면 28일로
+        return d.replace(year=d.year - n, day=min(d.day, 28) if d.month == 2 else d.day)
+
+    spans = [(years_back(today, i + 1) + dt.timedelta(days=1), years_back(today, i)) for i in range(years)]
+
+    def one(span):
+        b = dict(body, onbsYmdStr=f"{span[0]:%Y%m%d}", onbsYmdEnd=f"{span[1]:%Y%m%d}")
+        return (post_json(ONBS_LIST_URL, {"dlSrchOnbsRsltClsfListInM": b}, ONBS_LIST_HEADERS)
+                .get("result") or {}).get("onbsRsltClsfList") or []
+
+    with ThreadPoolExecutor(max_workers=years) as pool:
+        seen, items = set(), []
+        for part in pool.map(one, spans):
+            for x in part:
+                k = (x.get("bidPbancNoPbancOrd"), x.get("bidClsfNo"), x.get("bidPrgrsOrd"))
+                if k not in seen:
+                    seen.add(k)
+                    items.append(x)
+    if agency:
+        items = [x for x in items if _match_agency([x.get("dmstGrpNm")], [agency], aliases or {})]
+    done = [x for x in items if clean(x.get("bidPgstCd")) == "개찰완료"]
+    found = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(_onbs_detail, x): x["bidPbancNoPbancOrd"] for x in done}
+        for f in as_completed(futs):
+            try:
+                found[futs[f]] = f.result()
+            except Exception as e:   # 하나가 실패해도 나머지는 보여 줌
+                log.warning("개찰결과 상세 실패 %s: %s", futs[f], e)
+    rows = []
+    for x in items:
+        no = x["bidPbancNoPbancOrd"]
+        firm, amt, rate, cnt = found.get(no, ("", None, "", 0))
+        rows.append({"개찰일": clean(x.get("onbsPrnmntDt"))[:10], "공고명": clean(x.get("bidPbancNm")),
+                     "결과": clean(x.get("bidPgstCd")), "1순위 업체": firm,
+                     "투찰금액": f"{amt:,}" if isinstance(amt, (int, float)) else "",
+                     "투찰률(%)": rate, "참가업체수": cnt or "", "수요기관": clean(x.get("dmstGrpNm")),
+                     "공고번호": no, "상세링크": bid_link(no)})
+    rows.sort(key=lambda r: (r["개찰일"], r["공고번호"]), reverse=True)
+    log.info("선정업체 이력 '%s' (%s): 개찰결과 %d건, 상세 %d회", term, agency or "기관 무관", len(rows), len(done))
+    return rows
 
 
 # ---------------------------------------------------------------- 조회 이력
