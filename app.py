@@ -11,6 +11,12 @@ import streamlit as st
 
 import g2b_collector as gc
 
+# Streamlit Cloud 는 GitHub 에서 app.py 만 새로 읽고 g2b_collector 는 예전 것을 메모리에 남겨 둘 때가 있음
+# → 이번 버전에 있어야 할 기능이 없으면 새 파일로 다시 읽음 (앱을 Reboot 하지 않아도 되게)
+if not hasattr(gc, "fetch_history"):
+    import importlib
+    gc = importlib.reload(gc)
+
 # 날짜 열: 입찰은 게시일시(입찰마감일시), 사전규격은 사전규격공개일시(의견등록마감일시)
 DATE_COL = "게시일시(마감일시)"
 # 하나의 목록: 입찰공고목록 열을 기준으로, 사전규격공개 열을 같은 뜻의 칸에 맞춰 넣음
@@ -31,6 +37,12 @@ def months_ago(d, months):
         m += 12
         y -= 1
     return d.replace(year=y, month=m, day=min(d.day, 28))
+
+
+def biz_no(s):
+    """사업자등록번호 2158735378 → 215-87-35378"""
+    s = (s or "").replace("-", "")
+    return f"{s[:3]}-{s[3:5]}-{s[5:]}" if len(s) == 10 and s.isdigit() else s
 
 
 def split_list(text):
@@ -334,27 +346,63 @@ with right:
                     st.markdown("**업체별 선정 횟수**  \n" + " · ".join(f"{n} **{c}회**" for n, c in wins.most_common()))
                 # 좁은 오른쪽 칸에서 업체가 먼저 보이도록 업체·결과·금액을 앞에, 공고명은 뒤에
                 hdf = pd.DataFrame([{"개찰일": h["개찰일"], "1순위 업체": h["1순위 업체"] or "-", "결과": h["결과"],
-                                     "투찰금액": h["투찰금액"], "투찰률(%)": h["투찰률(%)"], "참가": h["참가업체수"],
+                                     "투찰금액": h["투찰금액"], "투찰률": h["투찰률"], "참가": h["참가업체수"],
                                      "공고명": f"{h['상세링크']}#{h['공고명']}", "수요기관": h["수요기관"]}
                                     for h in hist])
 
                 def gray(row):   # 유찰 등 업체가 없는 줄은 흐리게
                     return ["color: #9e9e9e" if row["결과"] != "개찰완료" else ""] * len(row)
 
-                st.dataframe(hdf.style.apply(gray, axis=1), hide_index=True, width="stretch",
-                             height=min(560, 42 + 36 * len(hdf)),
-                             column_config={"개찰일": st.column_config.TextColumn(width=85),
-                                            "1순위 업체": st.column_config.TextColumn(width=150),
-                                            "공고명": st.column_config.LinkColumn(
-                                                "공고명", display_text=r"#(.+)$", width="medium",
-                                                help="누르면 나라장터 입찰공고 상세가 새 탭으로 열립니다"),
-                                            "결과": st.column_config.TextColumn(width=70),
-                                            "참가": st.column_config.TextColumn(width=45, help="참가 업체 수"),
-                                            "투찰금액": st.column_config.TextColumn(width=110)})
-                st.caption("나라장터 입찰 > 개찰/낙찰 > 개찰결과 기준. 1순위 업체 = 개찰결과 1순위"
-                           "(협상에 의한 계약은 협상 1순위라 금액이 비어 있을 수 있음). "
-                           "조달데이터허브 보고서는 로그인해야 열려서 같은 내용이 있는 나라장터 화면을 씁니다.")
+                hev = st.dataframe(hdf.style.apply(gray, axis=1), hide_index=True, width="stretch",
+                                   height=min(420, 42 + 36 * len(hdf)),
+                                   on_select="rerun", selection_mode="single-row", key=f"hist_{k}_{term.strip()}",
+                                   column_config={"개찰일": st.column_config.TextColumn(width=85),
+                                                  "1순위 업체": st.column_config.TextColumn(width=150),
+                                                  "공고명": st.column_config.LinkColumn(
+                                                      "공고명", display_text=r"#(.+)$", width="medium",
+                                                      help="누르면 나라장터 입찰공고 상세가 새 탭으로 열립니다"),
+                                                  "결과": st.column_config.TextColumn(width=70),
+                                                  "투찰률": st.column_config.TextColumn(
+                                                      width=95, help="예정가격 대비 투찰률. 협상 건처럼 나라장터에 없으면 배정예산 대비로 계산"),
+                                                  "참가": st.column_config.TextColumn(width=45, help="참가 업체 수"),
+                                                  "투찰금액": st.column_config.TextColumn(width=110)})
+                st.caption("행 앞 칸을 선택하면 그 공고의 투찰 업체 전체가 아래에 나옵니다. (처음에는 가장 최근 개찰완료 공고)")
 
+                # ---- 고른 공고의 투찰 업체 전체 (개찰결과 상세)
+                picked = hev.selection.rows
+                cur = hist[picked[0]] if picked else next((h for h in hist if h["업체"]), None)
+                if cur and cur["업체"]:
+                    st.markdown(f"**투찰 업체 {len(cur['업체'])}곳** · {cur['개찰일']} · {cur['공고명']}"
+                                + (f" · {cur['낙찰방법']}" if cur["낙찰방법"] else "")
+                                + (f" · 배정예산 {cur['배정예산']:,}원" if cur["배정예산"] else ""))
+                    fdf = pd.DataFrame([{"순위": f["순위"], "업체명": f["업체명"], "투찰금액": f"{f['투찰금액']:,}" if f["투찰금액"] else "",
+                                         "투찰률": f["투찰률"], "비고": f["비고"], "대표자": f["대표자"],
+                                         "사업자등록번호": biz_no(f["사업자등록번호"]), "투찰일시": f["투찰일시"]}
+                                        for f in cur["업체"]])
+                    st.dataframe(fdf.style.apply(lambda r: ["font-weight: bold; background-color: #fff8e1"
+                                                            if r["순위"] == 1 else ""] * len(r), axis=1),
+                                 hide_index=True, width="stretch", height=min(360, 42 + 36 * len(fdf)),
+                                 column_config={"순위": st.column_config.TextColumn(width=45),
+                                                "업체명": st.column_config.TextColumn(width=150),
+                                                "투찰률": st.column_config.TextColumn(width=125),
+                                                "비고": st.column_config.TextColumn(width=60),
+                                                "투찰금액": st.column_config.TextColumn(width=110)})
+
+                    # ---- 1순위 업체 정보
+                    top = cur["업체"][0]
+                    mine = [h for h in hist if any(f["사업자등록번호"] == top["사업자등록번호"] for f in h["업체"])]
+                    won = [h for h in mine if h["업체"][0]["사업자등록번호"] == top["사업자등록번호"]]
+                    with st.container(border=True):
+                        st.markdown(f"**1순위 업체 정보 · {top['업체명']}**")
+                        c1, c2 = st.columns(2)
+                        c1.markdown(f"대표자: {top['대표자'] or '-'}  \n사업자등록번호: {biz_no(top['사업자등록번호'])}")
+                        c2.markdown(f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**  \n"
+                                    f"이번 투찰: {top['투찰금액']:,}원 ({top['투찰률'] or '-'})" if top["투찰금액"]
+                                    else f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**")
+                        st.caption("직원수·매출액은 로그인 없이 볼 수 있는 나라장터 화면에 없어 표시하지 않습니다.")
+                st.caption("나라장터 입찰 > 개찰/낙찰 > 개찰결과 기준. 1순위 업체 = 개찰결과 1순위"
+                           "(협상에 의한 계약은 협상 1순위). "
+                           "조달데이터허브 보고서는 로그인해야 열려서 같은 내용이 있는 나라장터 화면을 씁니다.")
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
                     | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),

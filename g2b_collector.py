@@ -417,23 +417,45 @@ def short_term(term):
     return first if len(first) >= 4 and first != term else ""
 
 
+def _num(v):
+    """'2065000000' / 2065000000 / '' → int 또는 None (협상 건은 금액이 글자로 옴)."""
+    try:
+        return int(float(str(v).replace(",", ""))) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
 def _onbs_detail(x):
-    """개찰결과 화면의 업체 목록 → (1순위 업체, 투찰금액, 투찰률, 참가업체수)."""
+    """개찰결과 상세: 투찰 업체 전부(순위순)와 공고 정보.
+    투찰률은 나라장터 값(예정가격 대비)을 쓰고, 협상 건처럼 비어 있으면 배정예산 대비로 계산함."""
     key = x["bidPbancNoPbancOrd"] + "/" + clean(x.get("bidClsfNo")) + "/" + clean(x.get("bidPrgrsOrd"))
     if key in _onbs_cache:
         return _onbs_cache[key]
-    body = {"bidPbancNo": x["bidPbancNo"], "bidPbancOrd": x["bidPbancOrd"], "bidClsfNo": x.get("bidClsfNo") or "1",
-            "bidPrgrsOrd": x.get("bidPrgrsOrd") or "000", "prcmBsneSeCd": x.get("prcmBsneSeCd") or "",
-            "bidPgstCd": x.get("bidPgstCd") or "", "bzmnRegNo": "", "reOpenPbancYN": "",
-            "currentPage": 1, "recordCountPerPage": "10"}
-    res = post_json(ONBS_DETAIL_URL, {"dlSrchOnbsRsltBidInM": body}, ONBS_DETAIL_HEADERS).get("result") or {}
-    firms = res.get("successBidInfo") or []
-    top = min(firms, key=lambda f: (f.get("onbsRnkg") or 9999, f.get("onbsRnkgOrd") or 0)) if firms else {}
-    info = (clean(top.get("grpNm")), top.get("bdngAmt"), clean(top.get("bdrt")),
-            (firms[0].get("totCnt") or len(firms)) if firms else 0)
-    _onbs_cache[key] = info
-    return info
-
+    firms, info, page = [], {}, 1
+    while True:
+        body = {"bidPbancNo": x["bidPbancNo"], "bidPbancOrd": x["bidPbancOrd"], "bidClsfNo": x.get("bidClsfNo") or "1",
+                "bidPrgrsOrd": x.get("bidPrgrsOrd") or "000", "prcmBsneSeCd": x.get("prcmBsneSeCd") or "",
+                "bidPgstCd": x.get("bidPgstCd") or "", "bzmnRegNo": "", "reOpenPbancYN": "",
+                "currentPage": page, "recordCountPerPage": "100"}
+        res = post_json(ONBS_DETAIL_URL, {"dlSrchOnbsRsltBidInM": body}, ONBS_DETAIL_HEADERS).get("result") or {}
+        info = info or (res.get("bidInfo") or {})
+        part = res.get("successBidInfo") or []
+        firms += part
+        if not part or part[-1].get("nextRowYn") != "Y" or page >= 10:
+            break
+        page += 1
+    budget = _num(info.get("alotBgtAmt"))
+    out = []
+    for f in sorted(firms, key=lambda f: (_num(f.get("onbsRnkg")) or 9999, _num(f.get("onbsRnkgOrd")) or 0)):
+        amt, rate = _num(f.get("bdngAmt")), clean(f.get("bdrt"))
+        out.append({"순위": _num(f.get("onbsRnkg")) or "", "업체명": clean(f.get("grpNm")), "대표자": clean(f.get("rprsvNm")),
+                    "사업자등록번호": clean(f.get("bzmnRegNo")), "투찰금액": amt,
+                    "투찰률": f"{rate}%" if rate else (f"예산대비 {amt / budget * 100:.2f}%" if amt and budget else ""),
+                    "비고": clean(f.get("etc")), "투찰일시": clean(f.get("slprRcptnDt"))})
+    result = {"업체": out, "낙찰방법": clean(info.get("scsbdMthdNm")), "배정예산": budget,
+              "추정가격": _num(info.get("prspPrce"))}
+    _onbs_cache[key] = result
+    return result
 
 def fetch_history(term, agency=None, aliases=None, years=HISTORY_YEARS, today=None):
     """사업명 검색어로 최근 N년 개찰결과를 찾아 1순위(선정) 업체를 붙여 돌려줌 (개찰일 최신순).
@@ -476,11 +498,14 @@ def fetch_history(term, agency=None, aliases=None, years=HISTORY_YEARS, today=No
     rows = []
     for x in items:
         no = x["bidPbancNoPbancOrd"]
-        firm, amt, rate, cnt = found.get(no, ("", None, "", 0))
+        d = found.get(no) or {"업체": [], "낙찰방법": "", "배정예산": None, "추정가격": None}
+        top = d["업체"][0] if d["업체"] else {}
         rows.append({"개찰일": clean(x.get("onbsPrnmntDt"))[:10], "공고명": clean(x.get("bidPbancNm")),
-                     "결과": clean(x.get("bidPgstCd")), "1순위 업체": firm,
-                     "투찰금액": f"{amt:,}" if isinstance(amt, (int, float)) else "",
-                     "투찰률(%)": rate, "참가업체수": cnt or "", "수요기관": clean(x.get("dmstGrpNm")),
+                     "결과": clean(x.get("bidPgstCd")), "1순위 업체": top.get("업체명", ""),
+                     "투찰금액": f"{top['투찰금액']:,}" if top.get("투찰금액") else "",
+                     "투찰률": top.get("투찰률", ""), "참가업체수": len(d["업체"]) or "",
+                     "수요기관": clean(x.get("dmstGrpNm")), "낙찰방법": d["낙찰방법"],
+                     "배정예산": d["배정예산"], "업체": d["업체"],
                      "공고번호": no, "상세링크": bid_link(no)})
     rows.sort(key=lambda r: (r["개찰일"], r["공고번호"]), reverse=True)
     log.info("선정업체 이력 '%s' (%s): 개찰결과 %d건, 상세 %d회", term, agency or "기관 무관", len(rows), len(done))
