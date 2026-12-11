@@ -306,10 +306,68 @@ if i is not None:
     st.session_state.hist_key = shown[i]["key"]
 sel = next((r for r in shown if r["key"] == st.session_state.get("hist_key")), None)
 
+# 왼쪽 목록 / 오른쪽 이력 사이의 세로 막대를 마우스로 끌어 폭을 바꿈 (바꾼 비율은 브라우저에 기억)
+SPLITTER_JS = """
+<script>
+(() => {
+  const doc = window.parent && window.parent.document ? window.parent.document : document;
+  const win = doc.defaultView || window;
+  if (win.__g2bSplitter) return;            // 한 번만 설치 (다시 그려져도 아래 감시가 막대를 다시 붙임)
+  win.__g2bSplitter = true;
+  const KEY = "g2b_split_pct";
+  const getPct = () => Math.min(80, Math.max(25, parseFloat(win.localStorage.getItem(KEY)) || 60));
+  function apply() {
+    const marker = doc.querySelector(".st-key-split_left");
+    if (!marker) return;
+    const lcol = marker.closest('[data-testid="stColumn"]');
+    const block = lcol && lcol.parentElement;
+    const rcol = lcol && lcol.nextElementSibling;
+    if (!block || !rcol) return;
+    const pct = getPct();
+    lcol.style.flex = `0 0 calc(${pct}% - 1rem)`; lcol.style.minWidth = "0"; lcol.style.position = "relative";
+    rcol.style.flex = "1 1 0"; rcol.style.minWidth = "0";
+    if (lcol.querySelector(":scope > .g2b-splitter")) return;
+    const bar = doc.createElement("div");
+    bar.className = "g2b-splitter"; bar.title = "끌어서 목록/이력 폭 조절 (두 번 누르면 원래대로)";
+    bar.style.cssText = "position:absolute;top:0;right:-1.25rem;width:1rem;height:100%;cursor:col-resize;z-index:5;" +
+                        "display:flex;justify-content:center;";
+    // (스크립트 안에 태그 모양 글자가 있으면 Streamlit 이 스크립트를 지워 버려서 createElement 로 만듦)
+    const line = doc.createElement("div");
+    line.style.cssText = "width:3px;height:100%;border-radius:2px;background:#d0d7e2";
+    bar.appendChild(line);
+    bar.onmouseenter = () => bar.firstChild.style.background = "#1c3f94";
+    bar.onmouseleave = () => bar.firstChild.style.background = "#d0d7e2";
+    bar.ondblclick = () => { win.localStorage.removeItem(KEY); apply(); };
+    bar.onmousedown = (e) => {
+      e.preventDefault();
+      doc.body.style.userSelect = "none"; doc.body.style.cursor = "col-resize";
+      const move = (ev) => {
+        const r = block.getBoundingClientRect();
+        const pct = Math.min(80, Math.max(25, (ev.clientX - r.left) / r.width * 100));
+        win.localStorage.setItem(KEY, pct.toFixed(1));
+        lcol.style.flex = `0 0 calc(${pct}% - 1rem)`;
+      };
+      const up = () => {
+        doc.removeEventListener("mousemove", move); doc.removeEventListener("mouseup", up);
+        doc.body.style.userSelect = ""; doc.body.style.cursor = "";
+        win.dispatchEvent(new Event("resize"));   // 표가 새 폭에 맞게 다시 그려지도록
+      };
+      doc.addEventListener("mousemove", move); doc.addEventListener("mouseup", up);
+    };
+    lcol.appendChild(bar);
+  }
+  new win.MutationObserver(apply).observe(doc.body, {childList: true, subtree: true});
+  apply();
+})();
+</script>
+"""
+
 if sel is None:
     left, right = st.container(), None
 else:
-    left, right = st.columns([3, 2], gap="medium")
+    st.html(SPLITTER_JS, unsafe_allow_javascript=True, width="content")
+    lc, rc = st.columns([3, 2], gap="medium")
+    left, right = lc.container(key="split_left"), rc.container(key="split_right")
 with left:
     df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i, "공고명(사업명)": title_link(r)}
                        for i, r in enumerate(shown, 1)], columns=COLUMNS)
@@ -384,9 +442,19 @@ if right is not None:
                 def gray(row):   # 유찰 등 업체가 없는 줄은 흐리게
                     return ["color: #9e9e9e" if row["결과"] != "개찰완료" else ""] * len(row)
 
+                # 아래 투찰 업체 표는 처음에 가장 최근 개찰완료 공고를 보여 주므로, 이력 표에도 그 줄을 체크해 둠
+                # (체크를 풀어도 다시 그 줄로 돌아감 → 표의 체크와 아래 내용이 늘 맞음)
+                hkey = f"hist_{k}_{term.strip()}"
+                first = next((i for i, h in enumerate(hist) if h["업체"]), None)
+                hstate = st.session_state.get(hkey)
+                hrows = ((hstate.get("selection") if isinstance(hstate, dict) else getattr(hstate, "selection", None)) or {})
+                hrows = hrows.get("rows") if isinstance(hrows, dict) else getattr(hrows, "rows", None)
+                if first is not None and not hrows:
+                    st.session_state[hkey] = {"selection": {"rows": [first], "columns": [], "cells": []}}
+
                 hev = st.dataframe(hdf.style.apply(gray, axis=1), hide_index=True, width="stretch",
                                    height=min(420, 42 + 36 * len(hdf)),
-                                   on_select="rerun", selection_mode="single-row", key=f"hist_{k}_{term.strip()}",
+                                   on_select="rerun", selection_mode="single-row", key=hkey,
                                    column_config={"개찰일": st.column_config.TextColumn(width=85),
                                                   "1순위 업체": st.column_config.TextColumn(width=150),
                                                   "공고명": st.column_config.LinkColumn(
