@@ -410,21 +410,33 @@ if right is not None:
                                          "투찰률": f["투찰률"], "비고": f["비고"], "대표자": f["대표자"],
                                          "사업자등록번호": biz_no(f["사업자등록번호"]), "투찰일시": f["투찰일시"]}
                                         for f in cur["업체"]])
-                    st.dataframe(fdf.style.apply(lambda r: ["font-weight: bold; background-color: #fff8e1"
-                                                            if r["순위"] == 1 else ""] * len(r), axis=1),
+                    # 업체 줄의 아무 칸이나 누르면 그 업체 정보를 아래에 보여 줌 (처음에는 1순위)
+                    fkey = f"bidders_{k}_{cur['공고번호']}"
+                    fcells = ((st.session_state.get(fkey) or {}).get("selection") or {}).get("cells") or []
+                    fi = next((c["row"] if isinstance(c, dict) else c[0] for c in fcells), 0)
+                    fi = fi if 0 <= fi < len(cur["업체"]) else 0
+
+                    def bidder_style(r):
+                        if r.name == fi:
+                            return [f"font-weight: bold; background-color: {SEL_COLOR}; color: #000"] * len(r)
+                        return ["font-weight: bold; background-color: #fff8e1" if r["순위"] == 1 else ""] * len(r)
+
+                    st.dataframe(fdf.style.apply(bidder_style, axis=1),
                                  hide_index=True, width="stretch", height=min(360, 42 + 36 * len(fdf)),
+                                 on_select="rerun", selection_mode="single-cell", key=fkey,
                                  column_config={"순위": st.column_config.TextColumn(width=45),
                                                 "업체명": st.column_config.TextColumn(width=150),
                                                 "투찰률": st.column_config.TextColumn(width=125),
                                                 "비고": st.column_config.TextColumn(width=60),
                                                 "투찰금액": st.column_config.TextColumn(width=110)})
+                    st.caption("업체 줄을 누르면 그 업체 정보가 아래에 나옵니다. (처음에는 1순위)")
 
-                    # ---- 1순위 업체 정보
-                    top = cur["업체"][0]
+                    # ---- 고른 업체 정보 (처음에는 1순위)
+                    top = cur["업체"][fi]
                     mine = [h for h in hist if any(f["사업자등록번호"] == top["사업자등록번호"] for f in h["업체"])]
                     won = [h for h in mine if h["업체"][0]["사업자등록번호"] == top["사업자등록번호"]]
                     with st.container(border=True):
-                        st.markdown(f"**1순위 업체 정보 · {top['업체명']}**")
+                        st.markdown(f"**{top['순위'] or '-'}순위 업체 정보 · {top['업체명']}**")
                         c1, c2 = st.columns(2)
                         c1.markdown(f"대표자: {top['대표자'] or '-'}  \n사업자등록번호: {biz_no(top['사업자등록번호'])}")
                         c2.markdown(f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**  \n"
