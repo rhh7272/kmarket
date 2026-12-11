@@ -244,18 +244,20 @@ if not shown:
     st.stop()
 
 
+SEL_COLOR = "#ffd54f"   # 오른쪽 이력을 보고 있는 행 (좌우로 스크롤해도 어느 줄인지 보이도록 줄 전체를 칠함)
+
+
 def title_link(r):
-    """공고명 칸 값: 나라장터 상세 주소 뒤 '#' 에 공고명을 붙여 둠. 표에는 '#' 뒤의 공고명만 링크로 보임."""
-    title = ("[신규] " if r["신규"] else "") + r["제목"]
+    """공고명 칸 값: 나라장터 상세 주소 뒤 '#' 에 공고명을 붙여 둠. 표에는 '#' 뒤의 공고명만 링크로 보임.
+    오른쪽 이력을 보고 있는 행은 공고명 앞에 ▶ 를 붙임."""
+    title = ("▶ " if sel is not None and r["key"] == sel["key"] else "") + ("[신규] " if r["신규"] else "") + r["제목"]
     return f"{r.get('상세링크') or 'https://www.g2b.go.kr/'}#{title}"
-
-
-df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i, "공고명(사업명)": title_link(r)}
-                   for i, r in enumerate(shown, 1)], columns=COLUMNS)
 
 
 def style(row):
     r = shown[row.name]
+    if sel is not None and r["key"] == sel["key"]:
+        return [f"background-color: {SEL_COLOR}; color: #000; font-weight: bold"] * len(row)
     if r["진행중"]:
         c = ING[r["구분"]]
         return [f"background-color: {c['cell']}; color: white; font-weight: bold"
@@ -297,12 +299,17 @@ if sel is None:
 else:
     left, right = st.columns([3, 2], gap="medium")
 with left:
+    df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i, "공고명(사업명)": title_link(r)}
+                       for i, r in enumerate(shown, 1)], columns=COLUMNS)
+    # No·구분·공고명은 고정(pinned) → 좌우로 스크롤해도 어떤 사업인지 항상 보임
     st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
                  height=min(640, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
                  on_select="rerun", selection_mode="single-cell", key=grid_key,
-                 column_config={"No": st.column_config.NumberColumn(width=40),   # 세 자리 숫자가 보이는 최소 폭
+                 column_config={"No": st.column_config.NumberColumn(width=40, pinned=True),   # 세 자리 숫자가 보이는 최소 폭
+                                "구분": st.column_config.TextColumn(pinned=True),
                                 "공고명(사업명)": st.column_config.LinkColumn(
-                                    "공고명(사업명)", display_text=r"#(.+)$", width="large",
+                                    "공고명(사업명)", display_text=r"#(.+)$", pinned=True,
+                                    width="medium" if sel is not None else "large",   # 이력이 열려 좁아지면 조금 줄임
                                     help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
                                 "예산금액": st.column_config.TextColumn(width=110),
                                 DATE_COL: st.column_config.TextColumn(
