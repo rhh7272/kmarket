@@ -430,10 +430,6 @@ if right is not None:
                         c2.markdown(f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**  \n"
                                     f"이번 투찰: {top['투찰금액']:,}원 ({top['투찰률'] or '-'})" if top["투찰금액"]
                                     else f"최근 {gc.HISTORY_YEARS}년 이 사업 투찰 **{len(mine)}회** · 1순위 **{len(won)}회**")
-                        st.caption("직원수·매출액은 로그인 없이 볼 수 있는 나라장터 화면에 없어 표시하지 않습니다.")
-                st.caption("나라장터 입찰 > 개찰/낙찰 > 개찰결과 기준. 1순위 업체 = 개찰결과 1순위"
-                           "(협상에 의한 계약은 협상 1순위). "
-                           "조달데이터허브 보고서는 로그인해야 열려서 같은 내용이 있는 나라장터 화면을 씁니다.")
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
                     | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
