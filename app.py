@@ -82,15 +82,16 @@ with st.container(border=True):
     c5.button("3개월", on_click=set_period, args=(3,), width="stretch")
     c6.button("6개월", on_click=set_period, args=(6,), width="stretch")
 
-    b1, b2, b3, b4, b5, _ = st.columns([1, 1, 1, 1, 1.2, 2.8], vertical_alignment="center")
+    b1, b2, b3, b4 = st.columns([1, 1, 1, 5], vertical_alignment="center")
+    chk = b4.container(horizontal=True, gap="medium", vertical_alignment="center")   # 두 체크박스를 붙여서 나란히
     search_clicked = b1.button("조회", type="primary", width="stretch")
     stop_clicked = b2.button("중지", width="stretch")
     b3.button("초기화", on_click=reset_conditions, width="stretch")
-    b4.checkbox("완료제외", key="exclude_done",
+    chk.checkbox("완료제외", key="exclude_done", width="content",
                 help="끝난 입찰공고를 목록에서 뺍니다. 입찰마감일시가 지난 항목은 상태가 '진행중'이어도 끝난 것으로 봅니다. "
                      "공고구분 '취소공고'는 일자와 상관없이 끝난 것으로 봅니다. 마감일시가 없으면 세부절차상태 '진행완료'. "
                      "체크를 풀면 바로 다시 보입니다. (다시 조회할 필요 없음)")
-    b5.checkbox("사전완료제외", key="exclude_spec_done",
+    chk.checkbox("사전규격완료제외", key="exclude_spec_done", width="content",
                 help="끝난 사전규격을 목록에서 뺍니다. 의견등록마감일시가 지난 항목은 상태가 '게시중'이어도 끝난 것으로 봅니다. "
                      "마감일시가 없으면 진행상태 '마감'. 체크를 풀면 바로 다시 보입니다. (다시 조회할 필요 없음)")
 
