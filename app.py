@@ -258,7 +258,7 @@ if not shown:
     st.stop()
 
 
-SEL_COLOR = "#ffd54f"   # 오른쪽 이력을 보고 있는 행 (좌우로 스크롤해도 어느 줄인지 보이도록 줄 전체를 칠함)
+SEL_COLOR = "#e6e0f5"   # 고른 행 (눈에 편한 연보라 · 진행중 초록/파랑과 구분) · 오른쪽 이력을 보고 있는 행 (좌우로 스크롤해도 어느 줄인지 보이도록 줄 전체를 칠함)
 
 
 def title_link(r):
@@ -271,7 +271,7 @@ def title_link(r):
 def style(row):
     r = shown[row.name]
     if sel is not None and r["key"] == sel["key"]:
-        return [f"background-color: {SEL_COLOR}; color: #000; font-weight: bold"] * len(row)
+        return [f"background-color: {SEL_COLOR}; color: #2b2350; font-weight: bold"] * len(row)
     if r["진행중"]:
         c = ING[r["구분"]]
         return [f"background-color: {c['cell']}; color: white; font-weight: bold"
@@ -312,11 +312,55 @@ sel = next((r for r in shown if r["key"] == st.session_state.get("hist_key")), N
 SPLITTER_CORE = """
 (() => {
   const doc = document, win = window;
-  if (win.__g2bSplitter) return;            // 한 번만 설치 (다시 그려져도 아래 감시가 막대를 다시 붙임)
-  win.__g2bSplitter = true;
+  if (win.__g2bUi) return;                 // 한 번만 설치 (다시 그려져도 아래 감시가 막대를 다시 붙임)
+  win.__g2bUi = true;
+  // ---- 왼쪽 목록 표의 스크롤 위치 기억: 표를 누르면 화면이 나뉘면서 표가 새로 그려져 맨 위로 가는 것을 막음
+  const saved = {};
+  const gridKey = (box) => [...box.classList].find(c => c.startsWith("st-key-listgrid_"));
+  doc.addEventListener("scroll", (e) => {
+    const t = e.target;
+    if (!t || !t.classList || !t.classList.contains("dvn-scroller")) return;
+    const box = t.closest('[class*="st-key-listgrid_"]');
+    if (!box) return;
+    const k = gridKey(box), s = saved[k];
+    if (s && s.el !== t) return;          // 새로 그려진 표가 아직 제자리로 돌아오기 전의 0 값은 무시
+    saved[k] = {top: t.scrollTop, left: t.scrollLeft, el: t};
+  }, true);
+  // 목록 표를 누르는 순간의 페이지 스크롤 위치도 기억했다가, 화면이 다시 그려진 뒤 잠깐 동안 그 위치로 되돌림
+  const pageScroller = () => doc.querySelector('[data-testid="stMain"]') || doc.scrollingElement;
+  let pending = null;
+  doc.addEventListener("pointerdown", (e) => {
+    if (e.target && e.target.closest && e.target.closest('[class*="st-key-listgrid_"]')) {
+      const m = pageScroller();
+      pending = {top: m ? m.scrollTop : 0, until: Date.now() + 4000};
+    }
+  }, true);
+  function keepPage() {
+    if (!pending) return;
+    if (Date.now() > pending.until) { pending = null; return; }
+    const m = pageScroller();
+    if (m && Math.abs(m.scrollTop - pending.top) > 2) m.scrollTop = pending.top;
+  }
+  doc.addEventListener("wheel", () => { pending = null; }, true);   // 사용자가 직접 스크롤하면 되돌리기 멈춤
+  doc.addEventListener("scroll", (e) => { if (pending && e.target === pageScroller()) keepPage(); }, true);
+  function restoreScroll() {
+    keepPage();
+    for (const box of doc.querySelectorAll('[class*="st-key-listgrid_"]')) {
+      const k = gridKey(box), s = saved[k], sc = box.querySelector(".dvn-scroller");
+      if (!s || !sc || sc === s.el) continue;
+      s.el = sc;
+      const go = (n) => {                  // 표가 다 그려질 때까지 몇 번 다시 맞춤
+        sc.scrollTop = s.top; sc.scrollLeft = s.left;
+        if (n > 0 && (Math.abs(sc.scrollTop - s.top) > 2 || Math.abs(sc.scrollLeft - s.left) > 2))
+          win.requestAnimationFrame(() => go(n - 1));
+      };
+      go(60);
+    }
+  }
   const KEY = "g2b_split_pct";
   const getPct = () => Math.min(80, Math.max(25, parseFloat(win.localStorage.getItem(KEY)) || 60));
   function apply() {
+    restoreScroll();
     const marker = doc.querySelector(".st-key-split_left");
     if (!marker) return;
     const lcol = marker.closest('[data-testid="stColumn"], [data-testid="column"]');
@@ -367,22 +411,24 @@ SPLITTER_CORE = """
 })();
 """
 # 컴포넌트(iframe)는 이력을 닫으면 사라지므로, 실제 코드는 앱 화면(부모 문서)에 script 로 심어 계속 살아 있게 함
-SPLITTER_JS = ("<script>(() => { const p = window.parent; if (!p || p.__g2bSplitter) return;"
+SPLITTER_JS = ("<script>(() => { const p = window.parent; if (!p || p.__g2bUi) return;"
                " const s = p.document.createElement('script'); s.textContent = " + json.dumps(SPLITTER_CORE) +
                "; p.document.head.appendChild(s); })();</script>")
 
+# 스크립트는 높이 0 짜리 컴포넌트(iframe)에서 실행 → Streamlit 버전과 상관없이 동작 (Cloud 포함)
+# (구분선은 이력이 열렸을 때만 붙고, 목록 스크롤 위치 기억은 항상 동작)
+components.html(SPLITTER_JS, height=0)
 if sel is None:
     left, right = st.container(), None
 else:
-    # 스크립트는 높이 0 짜리 컴포넌트(iframe)에서 실행 → Streamlit 버전과 상관없이 동작 (Cloud 포함)
-    components.html(SPLITTER_JS, height=0)
     lc, rc = st.columns([3, 2], gap="medium")
     left, right = lc.container(key="split_left"), rc.container(key="split_right")
 with left:
     df = pd.DataFrame([{**{c: r.get(c, "") for c in COLUMNS}, "No": i, "공고명(사업명)": title_link(r)}
                        for i, r in enumerate(shown, 1)], columns=COLUMNS)
     # No·구분·공고명은 고정(pinned) → 좌우로 스크롤해도 어떤 사업인지 항상 보임
-    st.dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
+    # listgrid_ 상자: 표를 눌러 다시 그려져도 스크롤 위치를 그대로 두기 위한 표시 (위 스크립트가 사용)
+    st.container(key=f"listgrid_{flt or 'all'}").dataframe(df.style.apply(style, axis=1), hide_index=True, width="stretch",
                  height=min(640, 42 + 36 * len(shown)),   # 행이 적으면 표도 작게
                  on_select="rerun", selection_mode="single-cell", key=grid_key,
                  column_config={"No": st.column_config.NumberColumn(width=40, pinned=True),   # 세 자리 숫자가 보이는 최소 폭
@@ -449,22 +495,31 @@ if right is not None:
                                      "공고명": f"{h['상세링크']}#{h['공고명']}", "수요기관": h["수요기관"]}
                                     for h in hist])
 
-                def gray(row):   # 유찰 등 업체가 없는 줄은 흐리게
+                # 이력 표의 줄(공고명 칸 제외)을 누르면 그 공고의 투찰 업체가 아래에 나옴.
+                # 처음에는 가장 최근 개찰완료 공고. 고른 줄은 노란색으로 표시 (아래 내용과 늘 맞음)
+                hkey = f"hist_{k}_{term.strip()}"
+                pick_key = hkey + "_pick"
+                hstate = st.session_state.get(hkey)
+                hsel = (hstate.get("selection") if isinstance(hstate, dict) else getattr(hstate, "selection", None)) or {}
+                hcells = (hsel.get("cells") if isinstance(hsel, dict) else getattr(hsel, "cells", None)) or []
+                for c in hcells:
+                    row, col = (c.get("row"), c.get("column")) if isinstance(c, dict) else (c[0], c[1])
+                    if isinstance(col, int):
+                        col = hdf.columns[col] if 0 <= col < len(hdf.columns) else ""
+                    if col != "공고명" and row is not None and 0 <= row < len(hist):
+                        st.session_state[pick_key] = row
+                hi = st.session_state.get(pick_key)
+                if hi is None or not 0 <= hi < len(hist):
+                    hi = next((i for i, h in enumerate(hist) if h["업체"]), 0)
+
+                def gray(row):   # 고른 줄은 노란색, 유찰 등 업체가 없는 줄은 흐리게
+                    if row.name == hi:
+                        return [f"background-color: {SEL_COLOR}; color: #2b2350; font-weight: bold"] * len(row)
                     return ["color: #9e9e9e" if row["결과"] != "개찰완료" else ""] * len(row)
 
-                # 아래 투찰 업체 표는 처음에 가장 최근 개찰완료 공고를 보여 주므로, 이력 표에도 그 줄을 체크해 둠
-                # (체크를 풀어도 다시 그 줄로 돌아감 → 표의 체크와 아래 내용이 늘 맞음)
-                hkey = f"hist_{k}_{term.strip()}"
-                first = next((i for i, h in enumerate(hist) if h["업체"]), None)
-                hstate = st.session_state.get(hkey)
-                hrows = ((hstate.get("selection") if isinstance(hstate, dict) else getattr(hstate, "selection", None)) or {})
-                hrows = hrows.get("rows") if isinstance(hrows, dict) else getattr(hrows, "rows", None)
-                if first is not None and not hrows:
-                    st.session_state[hkey] = {"selection": {"rows": [first], "columns": [], "cells": []}}
-
-                hev = st.dataframe(hdf.style.apply(gray, axis=1), hide_index=True, width="stretch",
+                st.dataframe(hdf.style.apply(gray, axis=1), hide_index=True, width="stretch",
                                    height=min(420, 42 + 36 * len(hdf)),
-                                   on_select="rerun", selection_mode="single-row", key=hkey,
+                                   on_select="rerun", selection_mode="single-cell", key=hkey,
                                    column_config={"개찰일": st.column_config.TextColumn(width=85),
                                                   "1순위 업체": st.column_config.TextColumn(width=150),
                                                   "공고명": st.column_config.LinkColumn(
@@ -475,11 +530,12 @@ if right is not None:
                                                       width=95, help="예정가격 대비 투찰률. 협상 건처럼 나라장터에 없으면 배정예산 대비로 계산"),
                                                   "참가": st.column_config.TextColumn(width=45, help="참가 업체 수"),
                                                   "투찰금액": st.column_config.TextColumn(width=110)})
-                st.caption("행 앞 칸을 선택하면 그 공고의 투찰 업체 전체가 아래에 나옵니다. (처음에는 가장 최근 개찰완료 공고)")
+                st.caption("줄을 누르면 그 공고의 투찰 업체 전체가 아래에 나옵니다. (처음에는 가장 최근 개찰완료 공고 · 공고명을 누르면 나라장터 상세)")
 
                 # ---- 고른 공고의 투찰 업체 전체 (개찰결과 상세)
-                picked = hev.selection.rows
-                cur = hist[picked[0]] if picked else next((h for h in hist if h["업체"]), None)
+                cur = hist[hi]
+                if not cur["업체"]:
+                    st.info(f"{cur['개찰일']} · {cur['결과']} — 투찰 업체 정보가 없습니다.")
                 if cur and cur["업체"]:
                     st.markdown(f"**투찰 업체 {len(cur['업체'])}곳** · {cur['개찰일']} · {cur['공고명']}"
                                 + (f" · {cur['낙찰방법']}" if cur["낙찰방법"] else "")
@@ -496,8 +552,8 @@ if right is not None:
 
                     def bidder_style(r):
                         if r.name == fi:
-                            return [f"font-weight: bold; background-color: {SEL_COLOR}; color: #000"] * len(r)
-                        return ["font-weight: bold; background-color: #fff8e1" if r["순위"] == 1 else ""] * len(r)
+                            return [f"font-weight: bold; background-color: {SEL_COLOR}; color: #2b2350"] * len(r)
+                        return ["font-weight: bold; background-color: #f3f4f6" if r["순위"] == 1 else ""] * len(r)
 
                     st.dataframe(fdf.style.apply(bidder_style, axis=1),
                                  hide_index=True, width="stretch", height=min(360, 42 + 36 * len(fdf)),
