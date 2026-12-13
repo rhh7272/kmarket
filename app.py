@@ -3,6 +3,7 @@
 실행:  streamlit run app.py
 """
 import datetime as dt
+import hashlib
 import json
 import logging
 import re
@@ -53,8 +54,77 @@ def split_list(text):
     return [t.strip() for t in text.replace("\n", ",").split(",") if t.strip()]
 
 
+KST = dt.timezone(dt.timedelta(hours=9))   # Streamlit Cloud 서버는 UTC → 날짜·시각은 한국 시간으로
+
+
+def kst_now():
+    return dt.datetime.now(KST).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------- [신규] 판단용 조회 이력
+# Streamlit Cloud 는 앱이 잠들거나(오래 안 쓰면) 다시 시작될 때 서버의 파일(seen_items.json)이 지워져서
+# 주말 동안 이력이 사라지면 지난주에 본 항목도 모두 [신규]로 나왔음.
+# → 이력을 이 브라우저의 쿠키에 저장함 (서버가 다시 시작돼도 유지 · PC/브라우저마다 따로 기억)
+#   쿠키 값: "오늘날짜~마지막조회~어제까지본항목~오늘처음본항목"  (항목은 공고키를 6글자로 줄인 값)
+SEEN_COOKIE = "g2b_seen"
+SEEN_MAX = 520   # 쿠키 한 개 크기(4KB) 안에 들어가도록 최근 항목만 남김
+
+
+def _short(key):
+    return hashlib.md5(key.encode("utf-8")).hexdigest()[:6]
+
+
+def load_seen():
+    """현재 세션의 조회 이력. 처음에는 브라우저 쿠키에서 읽고, 조회할 때마다 세션에서 갱신."""
+    if "seen" not in st.session_state:
+        raw = ""
+        try:
+            raw = st.context.cookies.get(SEEN_COOKIE, "") or ""
+        except Exception:   # 쿠키를 못 읽는 오래된 Streamlit
+            pass
+        parts = (raw.split("~") + ["", "", "", ""])[:4]
+        st.session_state.seen = {"day": parts[0], "last": parts[1],
+                                 "old": [h for h in parts[2].split(".") if h],
+                                 "today": [h for h in parts[3].split(".") if h]}
+    return st.session_state.seen
+
+
+def last_run_text(seen):
+    s = seen.get("last") or ""
+    return f"{s[:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}" if len(s) == 12 else None
+
+
+def mark_new(rows, save):
+    """신규 = 이 브라우저에서 오늘 처음 조회된 항목. 같은 날 다시 조회해도 [신규]가 유지되고,
+    다음 날 이후 조회할 때부터 [신규]가 없어짐. save=True 면 이력을 갱신하고 쿠키에 저장."""
+    seen = load_seen()
+    now = kst_now()
+    today, stamp = now.strftime("%Y%m%d"), now.strftime("%Y%m%d%H%M")
+    old, todays = list(seen["old"]), list(seen["today"])
+    if seen["day"] != today:          # 날이 바뀌었으면 어제까지 본 것으로 넘김
+        old, todays = old + [h for h in todays if h not in old], []
+    old_set = set(old)
+    for r in rows:
+        r["신규"] = _short(r["key"]) not in old_set
+        r["최초조회"] = now.strftime("%Y-%m-%d") if r["신규"] else "이전"
+    last = last_run_text(seen)
+    if save:
+        today_set = set(todays)
+        todays += [h for h in (_short(r["key"]) for r in rows) if h not in old_set and h not in today_set]
+        over = len(old) + len(todays) - SEEN_MAX   # 너무 많으면 오래된 것부터 버림
+        if over > 0:
+            old = old[over:]
+            todays = todays[-SEEN_MAX:]
+        st.session_state.seen = {"day": today, "last": stamp, "old": old, "today": todays}
+        value = f"{today}~{stamp}~{'.'.join(old)}~{'.'.join(todays)}"
+        st.session_state.seen_cookie_js = (
+            "<script>window.parent.document.cookie = " + json.dumps(
+                f"{SEEN_COOKIE}={value}; path=/; max-age=31536000; SameSite=Lax") + ";</script>")
+    return last, now.strftime("%Y-%m-%d %H:%M")
+
+
 def set_period(months):
-    today = dt.date.today()
+    today = kst_now().date()
     st.session_state.period = (months_ago(today, months), today)
 
 
@@ -105,9 +175,8 @@ with st.container(border=True):
 if stop_clicked and st.session_state.searching:
     st.session_state.searching = False
     part = st.session_state.partial or {"bids": [], "specs": []}
-    gc.mark_and_save(part["bids"] + part["specs"], save=False)
-    st.session_state.result = {**part, "cancelled": True, "now": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                               "lastRun": gc.load_state().get("last_run")}
+    last_run, now = mark_new(part["bids"] + part["specs"], save=False)
+    st.session_state.result = {**part, "cancelled": True, "now": now, "lastRun": last_run}
 
 # ---------------------------------------------------------------- 조회
 if search_clicked:
@@ -139,7 +208,7 @@ if search_clicked:
                          "- Streamlit Cloud 등 해외 서버에서 실행 중이면 나라장터가 접속을 막을 수 있습니다. "
                          "계속 실패하면 국내 PC에서 `streamlit run app.py`로 실행해 주세요.")
             if res is not None:
-                last_run, now = gc.mark_and_save(res["bids"] + res["specs"], save=True)
+                last_run, now = mark_new(res["bids"] + res["specs"], save=True)
                 status.update(label=f"조회 완료 · 입찰공고 {len(res['bids'])}건, 사전규격 {len(res['specs'])}건",
                               state="complete", expanded=False)
         st.session_state.searching = False
@@ -147,10 +216,14 @@ if search_clicked:
             st.session_state.result = {**res, "cancelled": False, "now": now, "lastRun": last_run}
             st.session_state.ing_filter = None   # 새로 조회하면 전체 보기로
 
+# 방금 조회한 이력을 이 브라우저 쿠키에 저장 (높이 0 짜리 컴포넌트에서 한 번 실행)
+if st.session_state.get("seen_cookie_js"):
+    components.html(st.session_state.pop("seen_cookie_js"), height=0)
+
 # ---------------------------------------------------------------- 결과
 res = st.session_state.result
 if res is None:
-    last = gc.load_state().get("last_run")
+    last = last_run_text(load_seen())
     st.info("검색 조건을 확인하고 [조회]를 눌러 주세요. "
             + (f"(이전 조회: {last})" if last else "(첫 조회는 모든 항목이 신규로 표시됩니다)"))
     st.stop()
@@ -250,6 +323,7 @@ f3.button(f"사전규격 게시중 {n_spec_ing}", key="f_spec", on_click=set_fil
           width="stretch")
 st.caption("진행중 = 입찰은 세부절차상태 '진행중', 사전규격은 진행상태 '게시중'(의견 접수 중), "
            "단 마감일시(사전규격은 의견등록마감일시)가 있으면 마감 전은 진행중, 지나면 완료로 봅니다 · 목록 맨 위에 모아 표시합니다. "
+           "게시일시(마감일시) 글자가 빨간색이면 마감까지 3일 이내입니다. "
            "위 버튼을 누르면 해당 항목만 보이고, 다시 누르면 전체가 보입니다. "
            "공고명을 누르면 나라장터 상세 화면이 새 탭으로 열리고, 공고명 말고 다른 칸을 누르면 오른쪽에 "
            f"최근 {gc.HISTORY_YEARS}년 선정업체 이력이 나옵니다.")
@@ -270,15 +344,29 @@ def title_link(r):
     return f"{r.get('상세링크') or 'https://www.g2b.go.kr/'}#{title}"
 
 
+SOON_COLOR = "#d32f2f"   # 마감 3일 이내: 게시일시(마감일시) 글자만 빨간색
+
+
+def closing_soon(r):
+    """마감일시(사전규격은 의견등록마감일시)가 지금부터 3일 이내로 남은 항목."""
+    d = deadline(r)
+    return d is not None and NOW <= d <= NOW + dt.timedelta(days=3)
+
+
 def style(row):
     r = shown[row.name]
     if sel is not None and r["key"] == sel["key"]:
-        return [f"background-color: {SEL_COLOR}; color: #2b2350; font-weight: bold"] * len(row)
-    if r["진행중"]:
+        out = [f"background-color: {SEL_COLOR}; color: #2b2350; font-weight: bold"] * len(row)
+    elif r["진행중"]:
         c = ING[r["구분"]]
-        return [f"background-color: {c['cell']}; color: white; font-weight: bold"
-                if col in ("구분", "진행상태") else f"background-color: {c['row']}" for col in row.index]
-    return [""] * len(row)
+        out = [f"background-color: {c['cell']}; color: white; font-weight: bold"
+               if col in ("구분", "진행상태") else f"background-color: {c['row']}" for col in row.index]
+    else:
+        out = [""] * len(row)
+    if closing_soon(r):   # 배경은 그대로 두고 마감일시 칸 글자색만 바꿈
+        i = list(row.index).index(DATE_COL)
+        out[i] = (out[i] + "; " if out[i] else "") + f"color: {SOON_COLOR}; font-weight: bold"
+    return out
 
 
 # ---- 화면 나눔: 처음에는 목록만 전체 폭으로 보이고, 목록에서 공고명이 아닌 칸을 누르면
@@ -441,7 +529,8 @@ with left:
                                     help="누르면 나라장터 상세 화면이 새 탭으로 열립니다"),
                                 "예산금액": st.column_config.TextColumn(width=110),
                                 DATE_COL: st.column_config.TextColumn(
-                                    help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시)")})
+                                    help="입찰: 게시일시 (입찰마감일시) / 사전규격: 사전규격공개일시 (의견등록마감일시) · "
+                                         "빨간 글자 = 마감까지 3일 이내")})
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
@@ -592,4 +681,4 @@ if right is not None:
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
                     | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
-                   file_name=f"나라장터_입찰_사전규격_{dt.date.today():%Y%m%d}.csv", mime="text/csv")
+                   file_name=f"나라장터_입찰_사전규격_{kst_now():%Y%m%d}.csv", mime="text/csv")
