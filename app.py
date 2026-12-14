@@ -373,10 +373,32 @@ SPLITTER_CORE = """
       go(60);
     }
   }
+  // 목록 표 세로 길이 자동 맞춤
+  //  - 이력이 열려 있으면: 오른쪽 이력 칸의 아래 끝까지 (이력이 길면 목록도 그만큼 길게)
+  //  - 이력이 닫혀 있으면: 브라우저 창 높이에 맞춤
+  //  (행이 적으면 행 수만큼만 · 표 안쪽은 바깥 상자 높이를 따라 다시 그려짐)
+  let watchedRight = null;
+  const ro = win.ResizeObserver ? new win.ResizeObserver(() => fitGrid()) : null;
+  function fitGrid() {
+    const box = doc.querySelector('[class*="st-key-listgrid_"]');
+    const rz = box && box.querySelector('[data-testid="stDataFrameResizable"]');
+    if (!rz) return;
+    const full = parseFloat(rz.style.maxHeight) || Infinity;   // 모든 행이 다 보이는 높이
+    const top = rz.getBoundingClientRect().top;
+    const right = doc.querySelector(".st-key-split_right");
+    if (ro && right !== watchedRight) { ro.disconnect(); if (right) ro.observe(right); watchedRight = right; }
+    let want;
+    if (right) want = right.getBoundingClientRect().bottom - top;
+    else want = win.innerHeight - 140;
+    want = Math.round(Math.min(full, Math.max(400, want)));
+    if (Math.abs(rz.getBoundingClientRect().height - want) > 2) rz.style.height = want + "px";
+  }
+  win.addEventListener("resize", () => fitGrid());
   const KEY = "g2b_split_pct";
   const getPct = () => Math.min(80, Math.max(25, parseFloat(win.localStorage.getItem(KEY)) || 60));
   function apply() {
     restoreScroll();
+    fitGrid();
     const marker = doc.querySelector(".st-key-split_left");
     if (!marker) return;
     const lcol = marker.closest('[data-testid="stColumn"], [data-testid="column"]');
