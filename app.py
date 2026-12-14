@@ -3,7 +3,6 @@
 실행:  streamlit run app.py
 """
 import datetime as dt
-import hashlib
 import json
 import logging
 import re
@@ -61,68 +60,6 @@ def kst_now():
     return dt.datetime.now(KST).replace(tzinfo=None)
 
 
-# ---------------------------------------------------------------- [신규] 판단용 조회 이력
-# Streamlit Cloud 는 앱이 잠들거나(오래 안 쓰면) 다시 시작될 때 서버의 파일(seen_items.json)이 지워져서
-# 주말 동안 이력이 사라지면 지난주에 본 항목도 모두 [신규]로 나왔음.
-# → 이력을 이 브라우저의 쿠키에 저장함 (서버가 다시 시작돼도 유지 · PC/브라우저마다 따로 기억)
-#   쿠키 값: "오늘날짜~마지막조회~어제까지본항목~오늘처음본항목"  (항목은 공고키를 6글자로 줄인 값)
-SEEN_COOKIE = "g2b_seen"
-SEEN_MAX = 520   # 쿠키 한 개 크기(4KB) 안에 들어가도록 최근 항목만 남김
-
-
-def _short(key):
-    return hashlib.md5(key.encode("utf-8")).hexdigest()[:6]
-
-
-def load_seen():
-    """현재 세션의 조회 이력. 처음에는 브라우저 쿠키에서 읽고, 조회할 때마다 세션에서 갱신."""
-    if "seen" not in st.session_state:
-        raw = ""
-        try:
-            raw = st.context.cookies.get(SEEN_COOKIE, "") or ""
-        except Exception:   # 쿠키를 못 읽는 오래된 Streamlit
-            pass
-        parts = (raw.split("~") + ["", "", "", ""])[:4]
-        st.session_state.seen = {"day": parts[0], "last": parts[1],
-                                 "old": [h for h in parts[2].split(".") if h],
-                                 "today": [h for h in parts[3].split(".") if h]}
-    return st.session_state.seen
-
-
-def last_run_text(seen):
-    s = seen.get("last") or ""
-    return f"{s[:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}" if len(s) == 12 else None
-
-
-def mark_new(rows, save):
-    """신규 = 이 브라우저에서 오늘 처음 조회된 항목. 같은 날 다시 조회해도 [신규]가 유지되고,
-    다음 날 이후 조회할 때부터 [신규]가 없어짐. save=True 면 이력을 갱신하고 쿠키에 저장."""
-    seen = load_seen()
-    now = kst_now()
-    today, stamp = now.strftime("%Y%m%d"), now.strftime("%Y%m%d%H%M")
-    old, todays = list(seen["old"]), list(seen["today"])
-    if seen["day"] != today:          # 날이 바뀌었으면 어제까지 본 것으로 넘김
-        old, todays = old + [h for h in todays if h not in old], []
-    old_set = set(old)
-    for r in rows:
-        r["신규"] = _short(r["key"]) not in old_set
-        r["최초조회"] = now.strftime("%Y-%m-%d") if r["신규"] else "이전"
-    last = last_run_text(seen)
-    if save:
-        today_set = set(todays)
-        todays += [h for h in (_short(r["key"]) for r in rows) if h not in old_set and h not in today_set]
-        over = len(old) + len(todays) - SEEN_MAX   # 너무 많으면 오래된 것부터 버림
-        if over > 0:
-            old = old[over:]
-            todays = todays[-SEEN_MAX:]
-        st.session_state.seen = {"day": today, "last": stamp, "old": old, "today": todays}
-        value = f"{today}~{stamp}~{'.'.join(old)}~{'.'.join(todays)}"
-        st.session_state.seen_cookie_js = (
-            "<script>window.parent.document.cookie = " + json.dumps(
-                f"{SEEN_COOKIE}={value}; path=/; max-age=31536000; SameSite=Lax") + ";</script>")
-    return last, now.strftime("%Y-%m-%d %H:%M")
-
-
 def set_period(months):
     today = kst_now().date()
     st.session_state.period = (months_ago(today, months), today)
@@ -175,8 +112,7 @@ with st.container(border=True):
 if stop_clicked and st.session_state.searching:
     st.session_state.searching = False
     part = st.session_state.partial or {"bids": [], "specs": []}
-    last_run, now = mark_new(part["bids"] + part["specs"], save=False)
-    st.session_state.result = {**part, "cancelled": True, "now": now, "lastRun": last_run}
+    st.session_state.result = {**part, "cancelled": True, "now": kst_now().strftime("%Y-%m-%d %H:%M")}
 
 # ---------------------------------------------------------------- 조회
 if search_clicked:
@@ -208,30 +144,23 @@ if search_clicked:
                          "- Streamlit Cloud 등 해외 서버에서 실행 중이면 나라장터가 접속을 막을 수 있습니다. "
                          "계속 실패하면 국내 PC에서 `streamlit run app.py`로 실행해 주세요.")
             if res is not None:
-                last_run, now = mark_new(res["bids"] + res["specs"], save=True)
                 status.update(label=f"조회 완료 · 입찰공고 {len(res['bids'])}건, 사전규격 {len(res['specs'])}건",
                               state="complete", expanded=False)
         st.session_state.searching = False
         if res is not None:
-            st.session_state.result = {**res, "cancelled": False, "now": now, "lastRun": last_run}
+            st.session_state.result = {**res, "cancelled": False, "now": kst_now().strftime("%Y-%m-%d %H:%M")}
             st.session_state.ing_filter = None   # 새로 조회하면 전체 보기로
-
-# 방금 조회한 이력을 이 브라우저 쿠키에 저장 (높이 0 짜리 컴포넌트에서 한 번 실행)
-if st.session_state.get("seen_cookie_js"):
-    components.html(st.session_state.pop("seen_cookie_js"), height=0)
 
 # ---------------------------------------------------------------- 결과
 res = st.session_state.result
 if res is None:
-    last = last_run_text(load_seen())
-    st.info("검색 조건을 확인하고 [조회]를 눌러 주세요. "
-            + (f"(이전 조회: {last})" if last else "(첫 조회는 모든 항목이 신규로 표시됩니다)"))
+    st.info("검색 조건을 확인하고 [조회]를 눌러 주세요.")
     st.stop()
 
 if res["cancelled"]:
     st.warning("조회를 중지했습니다. 중지 전까지 찾은 항목만 표시합니다. (조회 이력은 저장하지 않음)")
 else:
-    st.caption((f"이전 조회: {res['lastRun']} · " if res["lastRun"] else "첫 조회 · ") + f"이번 조회: {res['now']}")
+    st.caption(f"조회 시각: {res['now']}")
 
 
 def unify(r, kind):
@@ -269,8 +198,6 @@ for r in rows:
         r["완료"] = r["진행상태"] == ("진행완료" if r["구분"] == "입찰" else "마감")
     if "취소" in (r.get("공고구분") or ""):   # 취소공고는 일자와 상관없이 완료
         r["진행중"], r["완료"] = False, True
-    # [신규] 표시는 진행중인 항목에만 붙임 (완료된 항목은 새로 나왔어도 [신규] 없음)
-    r["신규"] = bool(r["신규"]) and r["진행중"]
 
 
 def is_done(r):
@@ -292,9 +219,8 @@ rows.sort(key=lambda r: (not r["진행중"], r["구분"] != "입찰" if r["진�
 
 n_bid_ing = sum(r["진행중"] for r in rows if r["구분"] == "입찰")
 n_spec_ing = sum(r["진행중"] for r in rows if r["구분"] == "사전규격")
-n_new = sum(r["신규"] for r in rows)
 n_bid = sum(r["구분"] == "입찰" for r in rows)
-st.markdown(f"총 **{len(rows)}**건 (입찰 {n_bid}건 · 사전규격 {len(rows) - n_bid}건 / 신규 **{n_new}**건)"
+st.markdown(f"총 **{len(rows)}**건 (입찰 {n_bid}건 · 사전규격 {len(rows) - n_bid}건)"
             + (f" · 완료(마감일시 지남 등) {n_done}건 제외됨" if n_done else ""))
 
 # ---- 필터 버튼: [전체] [입찰 진행중] [사전규격 게시중] · 누르면 그 항목만 보여 줌 (다시 누르면 전체)
@@ -340,7 +266,7 @@ SEL_COLOR = "#e6e0f5"   # 고른 행 (눈에 편한 연보라 · 진행중 초�
 def title_link(r):
     """공고명 칸 값: 나라장터 상세 주소 뒤 '#' 에 공고명을 붙여 둠. 표에는 '#' 뒤의 공고명만 링크로 보임.
     오른쪽 이력을 보고 있는 행은 공고명 앞에 ▶ 를 붙임."""
-    title = ("▶ " if sel is not None and r["key"] == sel["key"] else "") + ("[신규] " if r["신규"] else "") + r["제목"]
+    title = ("▶ " if sel is not None and r["key"] == sel["key"] else "") + r["제목"]
     return f"{r.get('상세링크') or 'https://www.g2b.go.kr/'}#{title}"
 
 
@@ -679,6 +605,6 @@ if right is not None:
                             help="매출·인원 같은 규모 정보는 로그인 없이 볼 수 있는 나라장터 화면에 없어서, "
                                  "업체명으로 기업정보 사이트를 검색하는 링크를 보여 줍니다. 누르면 새 탭으로 열립니다.")
 out = pd.DataFrame([{c: r.get(c, "") for c in COLUMNS if c != "No"} | {"공고명(사업명)": r["제목"]}
-                    | {"신규": "Y" if r["신규"] else "", "최초조회": r.get("최초조회", ""), "나라장터 상세": r.get("상세링크", "")} for r in rows])
+                    | {"나라장터 상세": r.get("상세링크", "")} for r in rows])
 st.download_button("CSV 내려받기", out.to_csv(index=False).encode("utf-8-sig"),
                    file_name=f"나라장터_입찰_사전규격_{kst_now():%Y%m%d}.csv", mime="text/csv")
