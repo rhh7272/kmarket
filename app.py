@@ -373,24 +373,29 @@ SPLITTER_CORE = """
       go(60);
     }
   }
-  // 목록 표 세로 길이 자동 맞춤
-  //  - 이력이 열려 있으면: 오른쪽 이력 칸의 아래 끝까지 (이력이 길면 목록도 그만큼 길게)
-  //  - 이력이 닫혀 있으면: 브라우저 창 높이에 맞춤
-  //  (행이 적으면 행 수만큼만 · 표 안쪽은 바깥 상자 높이를 따라 다시 그려짐)
+  // 목록 표 세로 길이 · 위치
+  //  - 표 높이는 브라우저 창 높이에 맞춤 (행이 적으면 행 수만큼만 · 표 안쪽은 바깥 상자 높이를 따라 다시 그려짐)
+  //  - 이력이 열려 있으면 목록 표가 화면 위쪽에 붙어(sticky) 따라 내려옴
+  //    → 오른쪽 이력을 보려고 화면을 내려 조회 조건이 안 보여도, 목록 제목 줄(열 이름)은 계속 보임
   let watchedRight = null;
   const ro = win.ResizeObserver ? new win.ResizeObserver(() => fitGrid()) : null;
   function fitGrid() {
     const box = doc.querySelector('[class*="st-key-listgrid_"]');
     const rz = box && box.querySelector('[data-testid="stDataFrameResizable"]');
     if (!rz) return;
-    const full = parseFloat(rz.style.maxHeight) || Infinity;   // 모든 행이 다 보이는 높이
-    const top = rz.getBoundingClientRect().top;
     const right = doc.querySelector(".st-key-split_right");
     if (ro && right !== watchedRight) { ro.disconnect(); if (right) ro.observe(right); watchedRight = right; }
-    let want;
-    if (right) want = right.getBoundingClientRect().bottom - top;
-    else want = win.innerHeight - 140;
-    want = Math.round(Math.min(full, Math.max(400, want)));
+    const hd = doc.querySelector('[data-testid="stHeader"]');
+    const stickTop = Math.max(0, hd ? hd.getBoundingClientRect().bottom : 0) + 8;   // Streamlit 맨 위 머리줄 바로 아래
+    // sticky 는 바로 위 부모 안에서만 움직이므로, 오른쪽 이력 칸만큼 긴 왼쪽 칸 바로 아래의 상자에 붙임
+    let pin = doc.querySelector(".st-key-split_left");
+    if (pin && pin.parentElement && pin.parentElement.dataset.testid === "stLayoutWrapper") pin = pin.parentElement;
+    if (pin && pin.style.position !== "sticky") {
+      pin.style.position = "sticky"; pin.style.top = stickTop + "px"; pin.style.zIndex = "5";
+    }
+    const full = parseFloat(rz.style.maxHeight) || Infinity;   // 모든 행이 다 보이는 높이
+    let want = right ? win.innerHeight - stickTop - 16 : win.innerHeight - 140;
+    want = Math.round(Math.min(full, Math.max(300, want)));
     if (Math.abs(rz.getBoundingClientRect().height - want) > 2) rz.style.height = want + "px";
   }
   win.addEventListener("resize", () => fitGrid());
