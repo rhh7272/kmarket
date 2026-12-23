@@ -17,14 +17,14 @@ import g2b_collector as gc
 
 # Streamlit Cloud 는 GitHub 에서 app.py 만 새로 읽고 g2b_collector 는 예전 것을 메모리에 남겨 둘 때가 있음
 # → 이번 버전에 있어야 할 기능이 없으면 새 파일로 다시 읽음 (앱을 Reboot 하지 않아도 되게)
-if not hasattr(gc, "fetch_history"):
+if getattr(gc, "VERSION", 0) < 2:
     import importlib
     gc = importlib.reload(gc)
 
 # 날짜 열: 입찰은 게시일시(입찰마감일시), 사전규격은 사전규격공개일시(의견등록마감일시)
 DATE_COL = "게시일시(마감일시)"
 # 하나의 목록: 입찰공고목록 열을 기준으로, 사전규격공개 열을 같은 뜻의 칸에 맞춰 넣음
-COLUMNS = ["No", "구분", "공고명(사업명)", "예산금액", "수요기관", DATE_COL, "진행상태",
+COLUMNS = ["No", "구분", "공고명(사업명)", "예산금액", "수요기관", DATE_COL, "진행상태", "낙찰방법",
            "업무구분", "공고구분", "번호", "공고기관", "단계", "세부절차", "담당자", "업체등록수"]
 # 진행중 색: 입찰은 초록, 사전규격은 파랑
 ING = {"입찰": {"row": "#e3f4e8", "cell": "#2e7d32"},
@@ -171,7 +171,8 @@ def unify(r, kind):
                 "담당자": "", "업체등록수": ""}
     return {**r, "구분": "사전규격", "공고구분": "-", "번호": r["사전규격등록번호"],
             # 사전규격은 마감일시 대신 의견등록마감일시
-            DATE_COL: f"{r.get('사전규격공개일시') or r['진행일자']} ({r.get('마감일시') or '-'})", "단계": "사전규격", "세부절차": "-"}
+            DATE_COL: f"{r.get('사전규격공개일시') or r['진행일자']} ({r.get('마감일시') or '-'})", "단계": "사전규격", "세부절차": "-",
+            "낙찰방법": "-"}   # 사전규격 단계에는 낙찰방법이 아직 없음
 
 
 rows = [unify(r, "입찰") for r in res["bids"]] + [unify(r, "사전규격") for r in res["specs"]]

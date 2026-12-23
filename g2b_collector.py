@@ -12,6 +12,8 @@ from pathlib import Path
 
 import requests
 
+VERSION = 2   # app.py 가 이 파일이 최신인지 확인하는 번호 (행에 들어가는 항목이 바뀌면 올림)
+
 BASE = Path(__file__).resolve().parent
 CONFIG = BASE / "config.json"
 STATE = BASE / "seen_items.json"
@@ -187,6 +189,7 @@ def bid_row(x):
         "진행중": status == "진행중",
         "업무구분": dash(x.get("prcmBsneSeCdNm")),
         "업무여부": dash(x.get("pbancSeYnNm")),
+        "낙찰방법": dash(x.get("scsbdMthdNm")),
         "낙찰세부구분": clean(x.get("scsbdMthdDtlsCrtrNm")),
         "구분": dash(x.get("pbancSttsNm")),
         "입찰공고번호": clean(x.get("bidPbancUntyNoOrd")),
