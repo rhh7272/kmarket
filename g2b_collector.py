@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-VERSION = 2   # app.py 가 이 파일이 최신인지 확인하는 번호 (행에 들어가는 항목이 바뀌면 올림)
+VERSION = 3   # app.py 가 이 파일이 최신인지 확인하는 번호 (행에 들어가는 항목이 바뀌면 올림)
 
 BASE = Path(__file__).resolve().parent
 CONFIG = BASE / "config.json"
@@ -337,7 +337,8 @@ def fetch_all(keywords, agencies, aliases, frm, to, progress=None):
     # 나라장터는 기관명 일부로 찾으므로 '한국보건의료정보원'은 '보건의료정보원' 결과에 다 들어 있음 → 긴 이름은 빼서 호출 수를 줄임
     names = [n for n in names if not any(o != n and o in n for o in names)]
     # 공고기관(PBANCINST) 조회는 기간이 길수록 느려서(6개월 약 4.5초) 한 달씩 나눠 동시에 찾음 (약 1.5초)
-    tasks = ([("bids", _fetch_bids, "DMST", n, frm, to) for n in names]
+    # 수요기관(DMST) 조회는 나라장터가 한 번에 최대 1년까지만 받아 줌 (넘으면 422 오류) → 반년씩 나눔
+    tasks = ([("bids", _fetch_bids, "DMST", n, f, t) for n in names for f, t in _split_period(frm, to, 184)]
              + [("bids", _fetch_bids, "PBANCINST", n, f, t) for n in names for f, t in _split_period(frm, to, 31)]
              + [("specs", _fetch_specs, f, n, frm, to) for n in names for f in ("oderInstUntyGrpNm", "pbancInstUntyGrpNm")])
     kw_norm = {k: _norm(k) for k in keywords}

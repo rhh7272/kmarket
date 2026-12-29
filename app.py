@@ -2,6 +2,7 @@
 
 실행:  streamlit run app.py
 """
+import calendar
 import datetime as dt
 import json
 import logging
@@ -17,7 +18,7 @@ import g2b_collector as gc
 
 # Streamlit Cloud 는 GitHub 에서 app.py 만 새로 읽고 g2b_collector 는 예전 것을 메모리에 남겨 둘 때가 있음
 # → 이번 버전에 있어야 할 기능이 없으면 새 파일로 다시 읽음 (앱을 Reboot 하지 않아도 되게)
-if getattr(gc, "VERSION", 0) < 2:
+if getattr(gc, "VERSION", 0) < 3:
     import importlib
     gc = importlib.reload(gc)
 
@@ -40,7 +41,7 @@ def months_ago(d, months):
     while m <= 0:
         m += 12
         y -= 1
-    return d.replace(year=y, month=m, day=min(d.day, 28))
+    return d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
 
 
 def biz_no(s):
@@ -87,11 +88,17 @@ with st.container(border=True):
     c1, c2 = st.columns(2)
     c1.text_input("검색어 (공고명·사업명)", key="keywords", help="쉼표(,)로 구분 · 하나라도 공고명/사업명에 포함되면 조회")
     c2.text_input("수요기관", key="agencies", help="쉼표(,)로 구분 · 수요기관 또는 공고기관 이름에 포함되면 조회")
-    c3, c4, c5, c6 = st.columns([3, 1, 1, 1], vertical_alignment="bottom")
+    c3, c4, c5, c6, c7 = st.columns([3, 1, 1, 1, 1], vertical_alignment="bottom")
     c3.date_input("게시일자 / 진행일자", key="period", format="YYYY-MM-DD")
-    c4.button("1개월", on_click=set_period, args=(1,), width="stretch")
-    c5.button("3개월", on_click=set_period, args=(3,), width="stretch")
-    c6.button("6개월", on_click=set_period, args=(6,), width="stretch")
+    today = kst_now().date()
+    for col, label, m in ((c4, "1개월", 1), (c5, "3개월", 3), (c6, "6개월", 6), (c7, "1년", 12)):
+        col.button(label, key=f"period_{m}", on_click=set_period, args=(m,), width="stretch")
+        # 지금 기간과 같은 버튼에 색을 칠함 (처음 화면은 기본값 6개월 · 날짜를 직접 바꾸면 색 없음)
+        if tuple(st.session_state.period) == (months_ago(today, m), today):
+            period_css = f".st-key-period_{m} button"
+            st.html(f"<style>{period_css}, {period_css}:hover, {period_css}:focus, {period_css}:active "
+                    "{background:#dce6f7 !important; border-color:#1b3e8f !important; color:#1b3e8f !important} "
+                    f"{period_css} p {{color:#1b3e8f !important; font-weight:bold}}</style>")
 
     b1, b2, b3, b4 = st.columns([1, 1, 1, 5], vertical_alignment="center")
     chk = b4.container(horizontal=True, gap="medium", vertical_alignment="center")   # 두 체크박스를 붙여서 나란히
