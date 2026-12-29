@@ -88,10 +88,10 @@ with st.container(border=True):
     c1, c2 = st.columns(2)
     c1.text_input("검색어 (공고명·사업명)", key="keywords", help="쉼표(,)로 구분 · 하나라도 공고명/사업명에 포함되면 조회")
     c2.text_input("수요기관", key="agencies", help="쉼표(,)로 구분 · 수요기관 또는 공고기관 이름에 포함되면 조회")
-    c3, c4, c5, c6, c7, c8, c9 = st.columns([3, 1, 1, 1, 1, 1, 1], vertical_alignment="bottom")
+    c3, c4, c5, c6, c7, c8 = st.columns([3, 1, 1, 1, 1, 1], vertical_alignment="bottom")
     c3.date_input("게시일자 / 진행일자", key="period", format="YYYY-MM-DD")
     today = kst_now().date()
-    for col, label, m in ((c4, "1개월", 1), (c5, "3개월", 3), (c6, "6개월", 6), (c7, "1년", 12), (c8, "2년", 24), (c9, "3년", 36)):
+    for col, label, m in ((c4, "1개월", 1), (c5, "3개월", 3), (c6, "6개월", 6), (c7, "1년", 12), (c8, "2년", 24)):
         col.button(label, key=f"period_{m}", on_click=set_period, args=(m,), width="stretch")
         # 지금 기간과 같은 버튼에 색을 칠함 (처음 화면은 기본값 6개월 · 날짜를 직접 바꾸면 색 없음)
         if tuple(st.session_state.period) == (months_ago(today, m), today):
