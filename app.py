@@ -64,6 +64,7 @@ def kst_now():
 def set_period(months):
     today = kst_now().date()
     st.session_state.period = (months_ago(today, months), today)
+    st.session_state.period_btn = months   # 색을 칠할 기간 버튼 (달력으로 직접 고르면 None)
 
 
 def reset_conditions():
@@ -72,6 +73,163 @@ def reset_conditions():
     set_period(cfg.get("search_months", 6))
     st.session_state.exclude_done = cfg.get("exclude_done", True)
     st.session_state.exclude_spec_done = cfg.get("exclude_spec_done", True)
+
+
+# ---------------------------------------------------------------- 기간 선택 (달력 2개)
+# Streamlit 기본 달력은 한 번에 하나만 떠서, 시작일·종료일 달력을 나란히 띄우는 선택 창을 직접 만듦.
+# 날짜를 누를 때마다 바로 st.session_state.period 에 반영됨 (기간 버튼으로 정한 값이 달력의 처음 선택값)
+PERIOD_CSS = """
+* { box-sizing: border-box; }
+.lbl { font-size: 14px; margin-bottom: 4px; }
+button, select, input { font: inherit; color: inherit; }
+.field { width: 100%; height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px;
+  font-size: 14px; cursor: pointer; background: var(--st-secondary-background-color);
+  border: 1px solid var(--st-border-color); border-radius: var(--st-base-radius, 8px); white-space: nowrap; }
+.field:hover, .field:focus-visible { border-color: var(--st-primary-color); outline: none; }
+.field svg { flex: none; margin-left: 8px; }
+.panel { position: fixed; inset: auto; margin: 0; padding: 14px 16px; max-width: 96vw; max-height: 96vh; overflow: auto;
+  background: var(--st-background-color); color: var(--st-text-color); border: 1px solid var(--st-border-color);
+  border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-family: var(--st-font); font-size: 14px; }
+.cals { display: flex; flex-wrap: wrap; gap: 24px; }
+.cal { width: 266px; }
+.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-weight: bold; }
+.top input { width: 120px; height: 32px; text-align: center; background: var(--st-secondary-background-color);
+  border: 1px solid var(--st-border-color); border-radius: 6px; }
+.top input.bad { border-color: #d32f2f; }
+.nav { display: flex; align-items: center; justify-content: center; gap: 4px; margin-bottom: 6px; }
+.nav button { width: 30px; height: 30px; border: 0; background: none; font-size: 20px; line-height: 1; cursor: pointer; border-radius: 6px; }
+.nav button:hover { background: var(--st-secondary-background-color); }
+.nav select { height: 30px; border: 1px solid transparent; background: var(--st-background-color); font-weight: bold; cursor: pointer; border-radius: 6px; }
+.nav select:hover { border-color: var(--st-border-color); }
+.grid { display: grid; grid-template-columns: repeat(7, 38px); }
+.wd { text-align: center; font-size: 12px; opacity: .7; padding: 4px 0; }
+.d { height: 34px; border: 0; background: none; cursor: pointer; padding: 0; }
+.d:hover { box-shadow: inset 0 0 0 1px var(--st-primary-color); }
+.sun { color: #d32f2f; } .sat { color: #1565c0; }
+.in { background: #e8eefa; color: #2b2350; }
+.today { text-decoration: underline; font-weight: bold; }
+.sel { background: var(--st-primary-color); color: white; font-weight: bold; border-radius: 6px; }
+.foot { display: flex; justify-content: flex-end; margin-top: 10px; }
+.foot button { padding: 6px 18px; cursor: pointer; color: white; background: var(--st-primary-color); border: 0; border-radius: 6px; }
+"""
+PERIOD_JS = r"""
+const pad = (n) => String(n).padStart(2, "0");
+const iso = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;          // m 은 1~12
+const lastDay = (y, m) => new Date(y, m, 0).getDate();
+function parse(text) {                                         // "2026-06-29" · "20260629" · "2026/6/29" 모두 받음
+  const m = text.trim().match(/^(\d{4})[-./]?(\d{1,2})[-./]?(\d{1,2})$/);
+  if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > lastDay(+m[1], +m[2]) || +m[1] < 2000 || +m[1] > 2099) return null;
+  return iso(+m[1], +m[2], +m[3]);
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function build(root) {
+  const st = { range: ["", ""], view: [null, null], today: "", send: () => {} };
+  const lbl = el("div", "lbl", "게시일자 / 진행일자"), field = el("button", "field"), txt = el("span");
+  field.type = "button"; field.title = "누르면 시작일·종료일 달력이 함께 열립니다";
+  const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), path = document.createElementNS(NS, "path");
+  for (const [k, v] of [["width", 16], ["height", 16], ["viewBox", "0 0 24 24"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", 2]]) svg.setAttribute(k, v);
+  path.setAttribute("d", "M3 5h18v16H3zM3 10h18M8 2v5M16 2v5"); svg.appendChild(path);
+  field.append(txt, svg);
+  const panel = el("div", "panel"), cals = el("div", "cals"), foot = el("div", "foot"), done = el("button", "", "닫기");
+  panel.setAttribute("popover", "auto"); done.type = "button"; done.onclick = () => panel.hidePopover();
+  foot.append(done); panel.append(cals, foot); root.append(lbl, field, panel);
+  field.popoverTargetElement = panel;
+
+  function choose(i, date) {
+    st.range[i] = date;
+    if (st.range[0] > st.range[1]) { st.range[1 - i] = date; st.view[1 - i] = null; }   // 시작일이 종료일보다 늦어지면 같은 날로 맞춤
+    st.view[i] = null;
+    draw(); st.send([...st.range]);
+  }
+  const parts = ["시작일", "종료일"].map((name, i) => {
+    const cal = el("div", "cal"), top = el("div", "top"), input = el("input"), nav = el("div", "nav"), grid = el("div", "grid");
+    const prev = el("button", "", "‹"), next = el("button", "", "›"), ys = el("select"), ms = el("select");
+    prev.type = next.type = "button"; prev.title = "이전 달"; next.title = "다음 달";
+    input.setAttribute("aria-label", name); ys.setAttribute("aria-label", name + " 연도"); ms.setAttribute("aria-label", name + " 월");
+    input.onchange = () => { const d = parse(input.value); input.classList.toggle("bad", !d); if (d) choose(i, d); };
+    const move = (n) => { const [y, m] = st.view[i], t = new Date(y, m - 1 + n, 1); st.view[i] = [t.getFullYear(), t.getMonth() + 1]; draw(); };
+    prev.onclick = () => move(-1); next.onclick = () => move(1);
+    ys.onchange = () => { st.view[i][0] = +ys.value; draw(); };
+    ms.onchange = () => { st.view[i][1] = +ms.value; draw(); };
+    for (let m = 1; m <= 12; m++) { const o = el("option", "", m + "월"); o.value = m; ms.append(o); }
+    top.append(el("span", "", name), input); nav.append(prev, ys, ms, next); cal.append(top, nav, grid); cals.append(cal);
+    return { input, ys, ms, grid };
+  });
+  function draw() {
+    txt.textContent = st.range.join("  ~  ");
+    parts.forEach((p, i) => {
+      if (!st.view[i]) st.view[i] = st.range[i].split("-").slice(0, 2).map(Number);
+      const [y, m] = st.view[i], ty = +st.today.slice(0, 4);
+      p.input.value = st.range[i]; p.input.classList.remove("bad");
+      p.ys.replaceChildren();
+      for (let v = Math.min(y, ty - 10); v <= Math.max(y, ty + 1); v++) { const o = el("option", "", v + "년"); o.value = v; p.ys.append(o); }
+      p.ys.value = y; p.ms.value = m;
+      p.grid.replaceChildren(...["일", "월", "화", "수", "목", "금", "토"].map((w, k) => el("div", "wd" + (k === 0 ? " sun" : k === 6 ? " sat" : ""), w)));
+      const first = new Date(y, m - 1, 1).getDay();
+      for (let k = 0; k < first; k++) p.grid.append(el("span"));
+      for (let d = 1; d <= lastDay(y, m); d++) {
+        const date = iso(y, m, d), k = (first + d - 1) % 7;
+        const b = el("button", "d" + (k === 0 ? " sun" : k === 6 ? " sat" : ""), d);
+        b.type = "button"; b.setAttribute("aria-label", date);
+        if (date >= st.range[0] && date <= st.range[1]) b.classList.add("in");
+        if (date === st.today) b.classList.add("today");
+        if (date === st.range[i]) { b.classList.add("sel"); b.setAttribute("aria-pressed", "true"); }
+        b.onclick = () => choose(i, date);
+        p.grid.append(b);
+      }
+    });
+  }
+  function place() {                                            // 날짜 칸 바로 아래 (아래가 좁으면 화면 안으로 올림)
+    const f = field.getBoundingClientRect(), w = panel.offsetWidth, h = panel.offsetHeight;
+    panel.style.left = Math.max(8, Math.min(f.left, innerWidth - w - 8)) + "px";
+    panel.style.top = Math.max(8, Math.min(f.bottom + 4, innerHeight - h - 8)) + "px";
+  }
+  const follow = (e) => { if (panel.matches(":popover-open") && !(e.target instanceof Node && panel.contains(e.target))) place(); };
+  panel.addEventListener("beforetoggle", (e) => { if (e.newState === "open") { st.view = [null, null]; draw(); } });
+  panel.addEventListener("toggle", (e) => { if (e.newState === "open") place(); });
+  addEventListener("scroll", follow, true); addEventListener("resize", follow);
+  st.draw = draw;
+  st.destroy = () => { removeEventListener("scroll", follow, true); removeEventListener("resize", follow); };
+  return st;
+}
+export default function (component) {
+  const { data, parentElement, setTriggerValue } = component;
+  let box = parentElement.querySelector(".period-box");
+  if (!box) { box = el("div", "period-box"); parentElement.append(box); }
+  const st = box.__st || (box.__st = build(box));               // 다시 그려져도 열린 달력을 그대로 둠
+  st.send = (range) => setTriggerValue("picked", range);
+  st.today = data.today;
+  if (st.range.join() !== data.range.join()) { st.range = [...data.range]; st.view = [null, null]; }
+  st.draw();
+  return () => { if (!box.isConnected) st.destroy(); };
+}
+"""
+
+
+def clear_period_btn():
+    st.session_state.period_btn = None
+
+
+def on_period_picked():
+    a, b = st.session_state.period_picker.picked
+    st.session_state.period = (dt.date.fromisoformat(a), dt.date.fromisoformat(b))
+    clear_period_btn()
+
+
+def period_input(box):
+    v2 = getattr(st.components, "v2", None)
+    if v2 is None:   # 오래된 Streamlit (1.51 미만) 은 기본 달력 하나로
+        box.date_input("게시일자 / 진행일자", key="period", format="YYYY-MM-DD", on_change=clear_period_btn)
+        return
+    with box:
+        v2.component("g2b_period", css=PERIOD_CSS, js=PERIOD_JS)(
+            key="period_picker", on_picked_change=on_period_picked,
+            data={"range": [d.isoformat() for d in st.session_state.period], "today": kst_now().date().isoformat()})
 
 
 # ---------------------------------------------------------------- 상태 초기화
@@ -89,12 +247,11 @@ with st.container(border=True):
     c1.text_input("검색어 (공고명·사업명)", key="keywords", help="쉼표(,)로 구분 · 하나라도 공고명/사업명에 포함되면 조회")
     c2.text_input("수요기관", key="agencies", help="쉼표(,)로 구분 · 수요기관 또는 공고기관 이름에 포함되면 조회")
     c3, c4, c5, c6, c7, c8 = st.columns([3, 1, 1, 1, 1, 1], vertical_alignment="bottom")
-    c3.date_input("게시일자 / 진행일자", key="period", format="YYYY-MM-DD")
-    today = kst_now().date()
+    period_input(c3)
     for col, label, m in ((c4, "1개월", 1), (c5, "3개월", 3), (c6, "6개월", 6), (c7, "1년", 12), (c8, "2년", 24)):
         col.button(label, key=f"period_{m}", on_click=set_period, args=(m,), width="stretch")
-        # 지금 기간과 같은 버튼에 색을 칠함 (처음 화면은 기본값 6개월 · 날짜를 직접 바꾸면 색 없음)
-        if tuple(st.session_state.period) == (months_ago(today, m), today):
+        # 누른 버튼에 색을 칠함 (처음 화면은 기본값 6개월 · 달력으로 날짜를 고르면 색 없음)
+        if st.session_state.get("period_btn") == m:
             period_css = f".st-key-period_{m} button"
             st.html(f"<style>{period_css}, {period_css}:hover, {period_css}:focus, {period_css}:active "
                     "{background:#dce6f7 !important; border-color:#1b3e8f !important; color:#1b3e8f !important} "
